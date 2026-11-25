@@ -8,6 +8,10 @@
 NvsWifiConfigRepository* wifiRepo;
 NvsCoapConfigRepository* coapRepo;
 
+// The board's real WiFi / CoAP configuration: kept aside and put back after the tests
+static WifiConfig savedWifi("", "");
+static CoapConfig savedCoap("", 5683);
+
 void setUp(void) {
     wifiRepo = new NvsWifiConfigRepository();
     coapRepo = new NvsCoapConfigRepository();
@@ -67,13 +71,25 @@ void test_coap_empty_config(void) {
 
 void setup() {
     delay(2000); // Allow board to settle
+    {
+        NvsWifiConfigRepository wifi;
+        NvsCoapConfigRepository coap;
+        savedWifi = wifi.load();
+        savedCoap = coap.load();
+    }
     UNITY_BEGIN();
     
     RUN_TEST(test_wifi_save_and_load);
     RUN_TEST(test_wifi_empty_config);
     RUN_TEST(test_coap_save_and_load);
     RUN_TEST(test_coap_empty_config);
-    
+
+    {
+        NvsWifiConfigRepository wifi;
+        NvsCoapConfigRepository coap;
+        wifi.save(savedWifi);
+        coap.save(savedCoap);
+    }
     UNITY_END();
 }
 

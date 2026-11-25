@@ -31,6 +31,7 @@
 #include "../shared/presentation/controllers/SerialProtocol.h"
 #include "../shared/presentation/controllers/StatusCommands.h"
 #include "../shared/presentation/controllers/SyncCommands.h"
+#include "../shared/usecases/PowerPolicy.h"
 #include "../shared/usecases/RemoteSync.h"
 #include "../shared/usecases/UseCases.h"
 
@@ -49,6 +50,8 @@ static const uint32_t SYNC_INTERVAL_MS = 5000;
 static const uint32_t STATUS_INTERVAL_MS = 10 * 60 * 1000;
 static const uint32_t MAX_EXCHANGES_PER_SYNC = 8;  // keeps the loop responsive between batches
 static const uint32_t MIN_VALID_TIME = 1704067200;  // 2024-01-01
+static const uint32_t BATTERY_CHECK_MS = 60000;
+static const TickType_t STORAGE_FLUSH_TIMEOUT = pdMS_TO_TICKS(5000);
 
 // --- Components ---
 NvsWifiConfigRepository wifiRepo;
@@ -83,6 +86,7 @@ bool sensorsAnnounced = false;
 uint32_t lastWifiAttempt = 0;
 uint32_t lastSync = 0;
 uint32_t lastStatus = 0;
+uint32_t lastBatteryCheck = 0;
 bool wasConnected = false;
 
 struct SensorState {
@@ -185,10 +189,22 @@ static void readDueSensors(uint32_t nowMs, bool connected) {
     }
 }
 
+// Critical battery: shut down in order and hibernate before a brownout cuts a flash write
+// (PowerPolicy.h). The node wakes every hour and resumes once the battery recovered.
+static void hibernateIfCritical(WakeCycle::WakeReason reason) {
+    PowerPolicy::Supply supply = PowerPolicy::classify(battery.read().millivolts, power.state().lowPower);
+    power.setLowPower(supply == PowerPolicy::Supply::Critical);
+    if (PowerPolicy::shouldHibernate(supply, reason)) {
+        Serial.println("Battery critical: hibernating");
+        power.deepSleep(PowerPolicy::HIBERNATE_SECONDS);  // runs the shutdown hooks
+    }
+}
+
 void setup() {
     power.begin();
-    power.powerPeripherals(true);  // always powered: this node does not sleep
     Serial.begin(115200);
+    hibernateIfCritical(power.wakeReason());  // before WiFi: its current peaks could brown out
+    power.powerPeripherals(true);  // always powered: this node only sleeps on a critical battery
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     nodeClock.begin();
     sensorRepo.begin();
@@ -199,6 +215,7 @@ void setup() {
 
     // The data partition only exists with partitions/tundra.csv
     storageMode = dataFs.begin(true, "/measurements", 5, "data") && store.open() && storageTask.begin();
+    if (storageMode) power.onShutdown([] { storageTask.shutdown(STORAGE_FLUSH_TIMEOUT); });
 
     serialController = new SerialController(&sensorUseCases, macAddress, "coap");
     NetworkCommands::registerOn(*serialController, &wifiUseCases, &coapUseCases);
@@ -236,6 +253,12 @@ void loop() {
             time_t t = time(nullptr);
             if (t >= MIN_VALID_TIME) nodeClock.set(static_cast<uint32_t>(t));
         }
+    }
+
+    // Not during a USB extraction: the operator is there and the board runs from USB
+    if (!syncCommands.isStreaming() && now - lastBatteryCheck >= BATTERY_CHECK_MS) {
+        lastBatteryCheck = now;
+        hibernateIfCritical(WakeCycle::WakeReason::Other);
     }
 
     readDueSensors(now, connected);

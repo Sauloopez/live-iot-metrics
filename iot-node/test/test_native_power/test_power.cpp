@@ -2,6 +2,7 @@
 #include <unity.h>
 #include "../../src/shared/domain/entities/BatteryLevel.h"
 #include "../../src/shared/infrastructure/time/Ds3231Codec.h"
+#include "../../src/shared/usecases/PowerPolicy.h"
 #include "../../src/shared/usecases/WakeCycle.h"
 
 using WakeCycle::Action;
@@ -109,6 +110,40 @@ void test_ds3231_twelve_hour_mode_and_invalid_registers(void) {
     TEST_ASSERT_FALSE(Ds3231Codec::decode(bad, &unixTime));
 }
 
+// --- Critical battery ---
+
+void test_battery_supply_classification(void) {
+    using PowerPolicy::Supply;
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3900, false) == Supply::Ok);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3399, false) == Supply::Critical);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3400, false) == Supply::Ok);
+}
+
+void test_usb_power_without_battery_never_hibernates(void) {
+    using PowerPolicy::Supply;
+    TEST_ASSERT_TRUE(PowerPolicy::classify(0, false) == Supply::External);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(150, true) == Supply::External);
+    TEST_ASSERT_FALSE(PowerPolicy::shouldHibernate(Supply::External, WakeReason::Timer));
+}
+
+void test_critical_battery_has_hysteresis(void) {
+    using PowerPolicy::Supply;
+    // Once critical, a cell that recovers a little at rest is still critical
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3500, true) == Supply::Critical);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3599, true) == Supply::Critical);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3600, true) == Supply::Ok);
+    TEST_ASSERT_TRUE(PowerPolicy::classify(3500, false) == Supply::Ok);
+}
+
+void test_critical_battery_hibernates_unless_an_operator_is_there(void) {
+    using PowerPolicy::Supply;
+    TEST_ASSERT_TRUE(PowerPolicy::shouldHibernate(Supply::Critical, WakeReason::Timer));
+    TEST_ASSERT_TRUE(PowerPolicy::shouldHibernate(Supply::Critical, WakeReason::PowerOn));
+    TEST_ASSERT_TRUE(PowerPolicy::shouldHibernate(Supply::Critical, WakeReason::Other));
+    TEST_ASSERT_FALSE(PowerPolicy::shouldHibernate(Supply::Critical, WakeReason::ServiceButton));
+    TEST_ASSERT_FALSE(PowerPolicy::shouldHibernate(Supply::Ok, WakeReason::Timer));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_timer_wake_measures);
@@ -124,5 +159,9 @@ int main(int, char**) {
     RUN_TEST(test_ds3231_registers_round_trip);
     RUN_TEST(test_ds3231_known_register_values);
     RUN_TEST(test_ds3231_twelve_hour_mode_and_invalid_registers);
+    RUN_TEST(test_battery_supply_classification);
+    RUN_TEST(test_usb_power_without_battery_never_hibernates);
+    RUN_TEST(test_critical_battery_has_hysteresis);
+    RUN_TEST(test_critical_battery_hibernates_unless_an_operator_is_there);
     return UNITY_END();
 }

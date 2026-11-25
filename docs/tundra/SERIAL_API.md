@@ -119,8 +119,8 @@ Respuesta de `list`, cada elemento de `d`:
 ← {"s":"ok",
    "c":{"t":1762164450,"v":true},
    "b":{"mv":3912,"p":69},
-   "st":{"n":1201,"a":1000,"pd":200,"f":2097152,"tt":2228224,"fw":0},
-   "pw":{"bc":96,"aw":153000,"rr":8}}
+   "st":{"n":1201,"a":1000,"pd":200,"f":2097152,"tt":2228224,"fw":0,"dr":0},
+   "pw":{"bc":96,"aw":153000,"rr":8,"lp":false}}
 ```
 
 (La respuesta real llega en una sola línea.)
@@ -137,9 +137,11 @@ Respuesta de `list`, cada elemento de `d`:
 |                     | `f`   | Bytes libres en la partición de datos                                          |
 |                     | `tt`  | Bytes totales de la partición de datos                                         |
 |                     | `fw`  | Escrituras fallidas desde el arranque                                          |
+|                     | `dr`  | Mediciones descartadas antes de guardarse (cola llena, tras el apagado o pendientes cuando venció el apagado), desde el último encendido |
 | `pw` energía        | `bc`  | Despertares desde el último encendido                                          |
 |                     | `aw`  | Tiempo total despierto (ms) desde el último encendido                          |
 |                     | `rr`  | Causa del último reinicio (`esp_reset_reason_t`: 1 encendido, 8 deep sleep, …) |
+|                     | `lp`  | `true` si la batería está en nivel crítico y el nodo hiberna (`PowerPolicy.h`)  |
 
 ## `sync` (nodos con almacenamiento)
 

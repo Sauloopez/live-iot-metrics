@@ -471,6 +471,7 @@ void test_lossy_link_end_to_end(void) {
 
     TEST_ASSERT_EQUAL_UINT32(0, a.store.status().pending());
     TEST_ASSERT_EQUAL_UINT32(0, b.store.status().pending());
+    TEST_ASSERT_GREATER_THAN(130 / 8 + 1, a.radio.sent);  // losses forced resends
 
     // The server got everything, once, in order and unchanged
     const std::vector<Measurement>& ma = server.of(MAC_A);

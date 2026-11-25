@@ -30,7 +30,11 @@ public:
 
     // `wait` sleeps between attempts (delay() on the board)
     LoraSyncTransport(IRadio& radio, IPacketCipher& cipher, FrameCounter& counter, const uint8_t mac[6],
-                      void (*wait)(uint32_t ms), Timing timing = Timing())
+                      void (*wait)(uint32_t ms))
+        : LoraSyncTransport(radio, cipher, counter, mac, wait, Timing()) {}
+
+    LoraSyncTransport(IRadio& radio, IPacketCipher& cipher, FrameCounter& counter, const uint8_t mac[6],
+                      void (*wait)(uint32_t ms), Timing timing)
         : radio(radio), cipher(cipher), counter(counter), wait(wait), timing(timing) {
         memcpy(this->mac, mac, 6);
         random = 0x9E3779B9u;

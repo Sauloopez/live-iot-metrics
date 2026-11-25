@@ -8,6 +8,29 @@
 
 LittleFsSensorRepository* sensorRepo;
 
+// The board's real sensor configuration lives in the same file: kept aside and put back after
+// the tests, so running them does not unconfigure the node
+static String savedSensors;
+static bool hadSensors = false;
+
+static void backupSensors() {
+    LittleFS.begin(true);
+    File file = LittleFS.open("/sensors.csv", "r");
+    hadSensors = static_cast<bool>(file);
+    if (hadSensors) {
+        savedSensors = file.readString();
+        file.close();
+    }
+}
+
+static void restoreSensors() {
+    LittleFS.remove("/sensors.csv");
+    if (!hadSensors) return;
+    File file = LittleFS.open("/sensors.csv", "w");
+    file.print(savedSensors);
+    file.close();
+}
+
 void setUp(void) {
     // Ensure LittleFS is mounted
     if (!LittleFS.begin(true)) {
@@ -157,6 +180,7 @@ void test_load_file_without_driver_defaults_to_analog(void) {
 
 void setup() {
     delay(2000); // Allow board to settle
+    backupSensors();
     UNITY_BEGIN();
     
     RUN_TEST(test_save_and_load_sensors);
@@ -167,7 +191,8 @@ void setup() {
     RUN_TEST(test_load_legacy_file_without_offset);
     RUN_TEST(test_driver_persisted);
     RUN_TEST(test_load_file_without_driver_defaults_to_analog);
-    
+
+    restoreSensors();
     UNITY_END();
 }
 

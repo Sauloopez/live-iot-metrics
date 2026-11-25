@@ -23,6 +23,7 @@
 #include "../shared/presentation/controllers/SerialController.h"
 #include "../shared/presentation/controllers/SyncCommands.h"
 #include "../shared/usecases/SensorUseCases.h"
+#include "../shared/usecases/PowerPolicy.h"
 #include "../shared/usecases/WakeCycle.h"
 #include "../shared/presentation/controllers/StatusCommands.h"
 
@@ -84,9 +85,8 @@ static void measureOnce(const std::vector<SensorConfig>& sensors) {
     power.powerPeripherals(false);
 }
 
+// deepSleep() runs the shutdown hooks first: the storage task writes what is queued
 [[noreturn]] static void sleepUntilNextCycle(const std::vector<SensorConfig>& sensors) {
-    storageTask.waitUntilIdle(STORAGE_FLUSH_TIMEOUT);
-
     uint32_t seconds = sensors.empty()
                            ? NO_SENSORS_SLEEP_SECONDS
                            : WakeCycle::secondsUntilNextWake(nodeClock.now(), nodeClock.isValid(), cycleSeconds(sensors));
@@ -102,9 +102,22 @@ static void startServiceMode() {
     serviceStartedMs = millis();
 }
 
+// Critical battery: hibernate before touching sensors or flash (PowerPolicy.h)
+static void hibernateIfCritical(WakeCycle::WakeReason reason) {
+    PowerPolicy::Supply supply = PowerPolicy::classify(battery.read().millivolts, power.state().lowPower);
+    power.setLowPower(supply == PowerPolicy::Supply::Critical);
+    if (PowerPolicy::shouldHibernate(supply, reason)) {
+        Serial.println("Battery critical: hibernating");
+        power.deepSleep(PowerPolicy::HIBERNATE_SECONDS);
+    }
+}
+
 void setup() {
     power.begin();
     Serial.begin(115200);
+    WakeCycle::WakeReason reason = power.wakeReason();
+    hibernateIfCritical(reason);
+
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     nodeClock.begin();
 
@@ -112,9 +125,10 @@ void setup() {
     if (!dataFs.begin(true, "/measurements", 5, "data") || !store.open() || !storageTask.begin()) {
         SerialProtocol::error("Measurement storage unavailable");
     }
+    power.onShutdown([] { storageTask.shutdown(STORAGE_FLUSH_TIMEOUT); });
 
     std::vector<SensorConfig> sensors = sensorUseCases.getSensors();
-    WakeCycle::Action action = WakeCycle::decide(power.wakeReason(), !sensors.empty());
+    WakeCycle::Action action = WakeCycle::decide(reason, !sensors.empty());
 
     if (action == WakeCycle::Action::Measure) {
         measureOnce(sensors);

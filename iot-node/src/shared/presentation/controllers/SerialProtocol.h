@@ -24,8 +24,9 @@
 //   status          c   clock    {t: Unix time, v: valid}
 //   (isolated)      b   battery  {mv: millivolts, p: percent}
 //                   st  storage  {n: next seq, a: acked seq, pd: pending, f: free bytes,
-//                                 tt: total bytes, fw: failed writes}
-//                   pw  power    {bc: boot count, aw: total awake ms, rr: reset reason}
+//                                 tt: total bytes, fw: failed writes, dr: dropped values}
+//                   pw  power    {bc: boot count, aw: total awake ms, rr: reset reason,
+//                                 lp: critical battery}
 //   sync status     n   next seq    a  acked seq    pd  pending
 //   sync credit     a   acked seq after applying the confirmation
 //   sync end        l   last seq sent (message "Stream end")

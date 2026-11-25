@@ -18,12 +18,14 @@
 //   {"s":"ok",
 //    "c":  {"t":1762164450,"v":true},                         clock: Unix time, valid
 //    "b":  {"mv":3912,"p":69},                                battery: millivolts, percent
-//    "st": {"n":1201,"a":1000,"pd":200,"f":2097152,"tt":2228224,"fw":0}
+//    "st": {"n":1201,"a":1000,"pd":200,"f":2097152,"tt":2228224,"fw":0,"dr":0}
 //                                                             storage: next seq, acked seq,
 //                                                             pending, free / total bytes,
-//                                                             failed writes
-//    "pw": {"bc":96,"aw":153000,"rr":8}}                       power: boot count, awake ms,
-//                                                             reset reason (esp_reset_reason_t)
+//                                                             failed writes, values dropped
+//                                                             before being stored
+//    "pw": {"bc":96,"aw":153000,"rr":8,"lp":false}}            power: boot count, awake ms,
+//                                                             reset reason (esp_reset_reason_t),
+//                                                             critical battery (PowerPolicy)
 namespace StatusCommands {
 
 struct Dependencies {
@@ -51,9 +53,11 @@ inline void fill(JsonDocument& doc, const Dependencies& deps) {
     doc["st"]["f"] = deps.dataFiles->freeBytes();
     doc["st"]["tt"] = deps.dataFiles->totalBytes();
     doc["st"]["fw"] = deps.storage->failedWrites();
+    doc["st"]["dr"] = StorageTask::droppedValues();
     doc["pw"]["bc"] = runtime.bootCount;
     doc["pw"]["aw"] = runtime.awakeMsTotal + millis();
     doc["pw"]["rr"] = static_cast<int>(deps.power->resetReason());
+    doc["pw"]["lp"] = runtime.lowPower;
 }
 
 inline void handleStatus(const Dependencies& deps) {
