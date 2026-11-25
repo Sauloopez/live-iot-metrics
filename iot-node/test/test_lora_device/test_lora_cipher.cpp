@@ -4,6 +4,11 @@
 #include <unity.h>
 #include "../../src/shared/infrastructure/lora/LoraPacket.h"
 #include "../../src/shared/infrastructure/lora/MbedtlsCcmCipher.h"
+#include "../../src/shared/infrastructure/lora/NodeReportCodec.h"
+// Not used here: built with the ESP32 toolchain so the gateway code is known to compile
+#include "../../src/lora_field/usecases/LoraReports.h"
+#include "../../src/lora_gateway/usecases/GatewayCustody.h"
+#include "../../src/lora_gateway/usecases/GatewayForwarder.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -69,12 +74,46 @@ void test_without_key_nothing_is_sealed(void) {
     TEST_ASSERT_EQUAL(0, LoraPacket::seal(cipher, header, payload, 1, packet, sizeof(packet)));
 }
 
+// The gateway builds JSON with snprintf: check the ESP32 libc formats 64 bit and float values
+void test_report_json_on_the_board(void) {
+    const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0xA1};
+    const uint8_t gw[6] = {0xB4, 0xBF, 0xE9, 0x04, 0xE6, 0xC4};
+    NodeReportCodec::Status s;
+    s.clock = 1762164450;
+    s.clockValid = true;
+    s.batteryMv = 3912;
+    s.batteryPercent = 69;
+    s.nextSeq = 1201;
+    s.ackedSeq = 1000;
+    s.freeBytes = 2097152;
+    s.totalBytes = 2228224;
+    s.failedWrites = 1;
+    s.dropped = 2;
+    s.bootCount = 96;
+    s.awakeSeconds = 153;
+    s.resetReason = 8;
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"mc\":\"02:00:00:00:00:A1\",\"v\":\"lora_field\",\"gw\":\"B4:BF:E9:04:E6:C4\","
+        "\"c\":{\"t\":1762164450,\"v\":true},\"b\":{\"mv\":3912,\"p\":69},"
+        "\"st\":{\"n\":1201,\"a\":1000,\"pd\":200,\"f\":2097152,\"tt\":2228224,\"fw\":1,\"dr\":2},"
+        "\"pw\":{\"bc\":96,\"aw\":153000,\"rr\":8,\"lp\":false}}",
+        NodeReportCodec::statusJson(mac, gw, s).c_str());
+
+    NodeReportCodec::Sensor sensors[] = {{1, "temperature", 0.0806f}};
+    uint8_t payload[64];
+    size_t next = 0;
+    size_t len = NodeReportCodec::encodeSensors(sensors, 1, 0, payload, sizeof(payload), &next);
+    TEST_ASSERT_EQUAL_STRING("{\"mc\":\"02:00:00:00:00:A1\",\"d\":[{\"i\":1,\"t\":\"temperature\",\"pr\":0.0806}]}",
+                             NodeReportCodec::sensorsJson(mac, payload, len).c_str());
+}
+
 void setup() {
     delay(2000);
     UNITY_BEGIN();
     RUN_TEST(test_nist_vector);
     RUN_TEST(test_packet_vector);
     RUN_TEST(test_without_key_nothing_is_sealed);
+    RUN_TEST(test_report_json_on_the_board);
     UNITY_END();
 }
 

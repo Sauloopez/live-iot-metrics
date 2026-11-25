@@ -8,6 +8,7 @@
 #include "../test_native_lora/FakeCipher.h"
 #include "../test_native_storage/InMemoryFileSystem.h"
 #include "../../src/lora_field/infrastructure/LoraSyncTransport.h"
+#include "../../src/lora_field/usecases/LoraReports.h"
 #include "../../src/lora_gateway/usecases/GatewayCustody.h"
 #include "../../src/lora_gateway/usecases/GatewayForwarder.h"
 #include "../../src/shared/infrastructure/storage/SegmentedMeasurementStore.h"
@@ -15,6 +16,7 @@
 
 static const uint8_t MAC_A[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0xA1};
 static const uint8_t MAC_B[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0xB2};
+static const uint8_t GATEWAY_MAC[6] = {0xB4, 0xBF, 0xE9, 0x04, 0xE6, 0xC4};
 static const uint32_t NOW = 1762300000;
 
 // --- Doubles ---
@@ -64,10 +66,22 @@ public:
     const std::vector<Measurement>& of(const uint8_t mac[6]) { return stored[std::vector<uint8_t>(mac, mac + 6)]; }
 };
 
+// The server's `POST /status` and `POST /sensors`
+struct FakePoster : IMessagePoster {
+    std::vector<std::pair<std::string, std::string>> posted;
+    bool down = false;
+    bool post(const char* path, const char* json, size_t len) override {
+        if (down) return false;
+        posted.emplace_back(path, std::string(json, len));
+        return true;
+    }
+};
+
 // Gateway node with its own flash; reboot() keeps the flash and loses everything else
 struct Gateway {
     FakeCipher cipher;
     InMemoryFileSystem fs;
+    GatewayOutbox outbox;
     OriginStores* origins = nullptr;
     GatewayCustody* custody = nullptr;
     uint16_t epoch = 0;
@@ -84,7 +98,7 @@ struct Gateway {
         epoch++;
         origins = new OriginStores(fs, "/o", 16);
         TEST_ASSERT_TRUE(origins->begin());
-        custody = new GatewayCustody(cipher, *origins, epoch);
+        custody = new GatewayCustody(cipher, *origins, outbox, GATEWAY_MAC, epoch);
     }
 };
 
@@ -442,6 +456,155 @@ void test_field_node_ignores_foreign_acks(void) {
     TEST_ASSERT_TRUE(res.complete);
 }
 
+// --- Status and sensors of field nodes ---
+
+static NodeReportCodec::Status sampleStatus() {
+    NodeReportCodec::Status s;
+    s.clock = 1762164450;
+    s.clockValid = true;
+    s.batteryMv = 3912;
+    s.batteryPercent = 69;
+    s.nextSeq = 1201;
+    s.ackedSeq = 1000;
+    s.freeBytes = 2097152;
+    s.totalBytes = 2228224;
+    s.failedWrites = 1;
+    s.dropped = 2;
+    s.bootCount = 96;
+    s.awakeSeconds = 153;
+    s.resetReason = 8;
+    s.lowPower = false;
+    return s;
+}
+
+void test_status_codec_round_trip_and_json(void) {
+    uint8_t payload[NodeReportCodec::STATUS_SIZE];
+    TEST_ASSERT_EQUAL(NodeReportCodec::STATUS_SIZE, NodeReportCodec::encodeStatus(sampleStatus(), payload, sizeof(payload)));
+    NodeReportCodec::Status back;
+    TEST_ASSERT_TRUE(NodeReportCodec::decodeStatus(payload, sizeof(payload), &back));
+    TEST_ASSERT_FALSE(NodeReportCodec::decodeStatus(payload, sizeof(payload) - 1, &back));
+
+    // Same document a CoAP node posts (SERIAL_API.md), plus the gateway
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"mc\":\"02:00:00:00:00:A1\",\"v\":\"lora_field\",\"gw\":\"B4:BF:E9:04:E6:C4\","
+        "\"c\":{\"t\":1762164450,\"v\":true},\"b\":{\"mv\":3912,\"p\":69},"
+        "\"st\":{\"n\":1201,\"a\":1000,\"pd\":200,\"f\":2097152,\"tt\":2228224,\"fw\":1,\"dr\":2},"
+        "\"pw\":{\"bc\":96,\"aw\":153000,\"rr\":8,\"lp\":false}}",
+        NodeReportCodec::statusJson(MAC_A, GATEWAY_MAC, back).c_str());
+}
+
+void test_sensor_list_is_split_into_packets(void) {
+    std::vector<std::string> types;
+    std::vector<NodeReportCodec::Sensor> sensors;
+    for (int i = 0; i < 20; i++) types.push_back("soil_moisture_" + std::to_string(i));
+    for (int i = 0; i < 20; i++) sensors.push_back({static_cast<uint16_t>(i + 1), types[i].c_str(), 0.25f * i});
+
+    size_t next = 0, packets = 0;
+    std::string all;
+    while (next < sensors.size()) {
+        uint8_t payload[LoraPacket::MAX_PAYLOAD];
+        size_t len = NodeReportCodec::encodeSensors(sensors.data(), sensors.size(), next, payload, sizeof(payload), &next);
+        TEST_ASSERT_GREATER_THAN(0, len);
+        std::string json = NodeReportCodec::sensorsJson(MAC_A, payload, len);
+        TEST_ASSERT_TRUE(json.rfind("{\"mc\":\"02:00:00:00:00:A1\",\"d\":[", 0) == 0);
+        all += json;
+        packets++;
+    }
+    TEST_ASSERT_GREATER_THAN(1, packets);
+    for (int i = 0; i < 20; i++) {
+        std::string item = "{\"i\":" + std::to_string(i + 1) + ",\"t\":\"soil_moisture_" + std::to_string(i) + "\"";
+        TEST_ASSERT_TRUE_MESSAGE(all.find(item) != std::string::npos, item.c_str());
+    }
+}
+
+void test_sensor_types_are_sanitized_and_bad_lists_rejected(void) {
+    NodeReportCodec::Sensor sensors[] = {{1, "Temp\"\\x", 0.5f}, {2, "\"\"", 1.0f}, {3, "light", 2.0f}};
+    uint8_t payload[LoraPacket::MAX_PAYLOAD];
+    size_t next = 0;
+    size_t len = NodeReportCodec::encodeSensors(sensors, 3, 0, payload, sizeof(payload), &next);
+    TEST_ASSERT_EQUAL(3, next);
+    TEST_ASSERT_EQUAL_STRING("{\"mc\":\"02:00:00:00:00:A1\",\"d\":[{\"i\":1,\"t\":\"tempx\",\"pr\":0.5},"
+                             "{\"i\":3,\"t\":\"light\",\"pr\":2}]}",
+                             NodeReportCodec::sensorsJson(MAC_A, payload, len).c_str());
+
+    TEST_ASSERT_EQUAL_STRING("", NodeReportCodec::sensorsJson(MAC_A, payload, len - 1).c_str());  // truncated
+    float nan = 0.0f / 0.0f;
+    memcpy(payload + 3, &nan, 4);
+    TEST_ASSERT_EQUAL_STRING("", NodeReportCodec::sensorsJson(MAC_A, payload, len).c_str());
+}
+
+void test_field_reports_reach_the_server_through_the_gateway(void) {
+    Gateway gw;
+    FieldNode node(MAC_A, gw);
+    node.measure(8);
+    node.syncOnce();
+
+    TEST_ASSERT_EQUAL_UINT32(NOW, LoraReports::sendStatus(node.transport, sampleStatus()));
+    NodeReportCodec::Sensor sensors[] = {{1, "temperature", 0.1f}, {2, "humidity", 1.0f}};
+    TEST_ASSERT_TRUE(LoraReports::sendSensors(node.transport, sensors, 2));
+    TEST_ASSERT_EQUAL(2, gw.outbox.size());
+
+    // No network at the gateway: everything waits
+    FakeServer server;
+    FakePoster poster;
+    GatewayForwarder forwarder;
+    server.down = poster.down = true;
+    TEST_ASSERT_TRUE(forwarder.run(*gw.origins, server, 8, gw.outbox, poster).transportError);
+    TEST_ASSERT_EQUAL(2, gw.outbox.size());
+
+    server.down = poster.down = false;
+    GatewayForwarder::Result f = forwarder.run(*gw.origins, server, 8, gw.outbox, poster);
+    TEST_ASSERT_EQUAL(2, f.messages);
+    TEST_ASSERT_EQUAL(0, gw.outbox.size());
+    TEST_ASSERT_EQUAL(8, server.of(MAC_A).size());
+
+    TEST_ASSERT_EQUAL_STRING("status", poster.posted[0].first.c_str());
+    TEST_ASSERT_TRUE(poster.posted[0].second.find("\"gw\":\"B4:BF:E9:04:E6:C4\"") != std::string::npos);
+    TEST_ASSERT_EQUAL_STRING("sensors", poster.posted[1].first.c_str());
+    TEST_ASSERT_TRUE(poster.posted[1].second.find("\"t\":\"humidity\"") != std::string::npos);
+}
+
+void test_outbox_keeps_only_the_newest_status_per_node(void) {
+    GatewayOutbox outbox;
+    outbox.add("status", MAC_A, "{\"old\":1}");
+    outbox.add("sensors", MAC_A, "{\"s\":1}");
+    outbox.add("status", MAC_B, "{\"b\":1}");
+    outbox.add("status", MAC_A, "{\"new\":1}");
+
+    FakePoster poster;
+    outbox.flush(poster);
+    TEST_ASSERT_EQUAL(3, poster.posted.size());
+    for (auto& p : poster.posted) TEST_ASSERT_TRUE(p.second.find("old") == std::string::npos);
+
+    for (size_t i = 0; i < GatewayOutbox::CAPACITY + 3; i++) outbox.add("sensors", MAC_A, "{}");
+    TEST_ASSERT_EQUAL(GatewayOutbox::CAPACITY, outbox.size());
+    TEST_ASSERT_EQUAL(3, outbox.droppedMessages());
+}
+
+void test_invalid_or_replayed_reports_are_dropped(void) {
+    Gateway gw;
+    LoraPacket::Header h;
+    h.type = LoraPacket::TYPE_STATUS;
+    memcpy(h.mac, MAC_A, 6);
+    h.counter = 1;
+    uint8_t payload[NodeReportCodec::STATUS_SIZE], raw[LoraPacket::MAX_SIZE];
+    NodeReportCodec::encodeStatus(sampleStatus(), payload, sizeof(payload));
+
+    GatewayCustody::Result r;
+    size_t len = LoraPacket::seal(cipher, h, payload, sizeof(payload) - 1, raw, sizeof(raw));  // wrong size
+    TEST_ASSERT_EQUAL(0, deliver(gw, std::vector<uint8_t>(raw, raw + len), &r));
+    TEST_ASSERT_TRUE(r.outcome == GatewayCustody::Outcome::BadFrame);
+
+    len = LoraPacket::seal(cipher, h, payload, sizeof(payload), raw, sizeof(raw));
+    std::vector<uint8_t> packet(raw, raw + len);
+    TEST_ASSERT_GREATER_THAN(0, deliver(gw, packet, &r));  // counter 1 still unused
+    TEST_ASSERT_TRUE(r.outcome == GatewayCustody::Outcome::Reported);
+    TEST_ASSERT_EQUAL(0, deliver(gw, packet, &r));
+    TEST_ASSERT_TRUE(r.outcome == GatewayCustody::Outcome::Replay);
+    TEST_ASSERT_EQUAL(1, gw.outbox.size());
+    TEST_ASSERT_NULL(gw.origins->find(MAC_A));  // a status alone does not create a store
+}
+
 // --- End to end ---
 
 void test_lossy_link_end_to_end(void) {
@@ -500,6 +663,12 @@ int main(int, char**) {
     RUN_TEST(test_field_node_retries_with_new_counter_and_backoff);
     RUN_TEST(test_field_node_gives_up_after_attempts);
     RUN_TEST(test_field_node_ignores_foreign_acks);
+    RUN_TEST(test_status_codec_round_trip_and_json);
+    RUN_TEST(test_sensor_list_is_split_into_packets);
+    RUN_TEST(test_sensor_types_are_sanitized_and_bad_lists_rejected);
+    RUN_TEST(test_field_reports_reach_the_server_through_the_gateway);
+    RUN_TEST(test_outbox_keeps_only_the_newest_status_per_node);
+    RUN_TEST(test_invalid_or_replayed_reports_are_dropped);
     RUN_TEST(test_lossy_link_end_to_end);
     return UNITY_END();
 }

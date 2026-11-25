@@ -9,6 +9,7 @@
 //   measurements       how many stored measurements to offer to `sync` (default 0)
 //   sensors            sensors stored on the node, as `sensor list` items {i, p, t, dr, pr, o, iv}
 //   battery            {mv, p} reported by `status`
+//   dropped, lowPower  `st.dr` and `pw.lp` reported by `status` (default 0 / false)
 //   corruptAfterSeq    damage the first frame that starts after this seq (tests the resume)
 
 export async function installFakeNode(page, options) {
@@ -17,6 +18,8 @@ export async function installFakeNode(page, options) {
     measurements: 0,
     sensors: [],
     battery: { mv: 3912, p: 69 },
+    dropped: 0,
+    lowPower: false,
     corruptAfterSeq: null,
     ...options,
   });
@@ -29,6 +32,8 @@ function fakeNode({
   measurements,
   sensors,
   battery,
+  dropped,
+  lowPower,
   corruptAfterSeq,
 }) {
   const T0 = 1762164450;
@@ -193,8 +198,9 @@ function fakeNode({
             f: 1500000,
             tt: 2228224,
             fw: 0,
+            dr: dropped,
           },
-          pw: { bc: 42, aw: 60000, rr: 8 },
+          pw: { bc: 42, aw: 60000, rr: 8, lp: lowPower },
         });
       case "sensor":
         if (d.action === "list")

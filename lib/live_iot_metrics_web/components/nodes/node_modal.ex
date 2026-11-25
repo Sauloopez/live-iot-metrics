@@ -54,7 +54,12 @@ defmodule LiveMetricsWeb.Components.NodeModal do
                 {Calendar.strftime(r.reported_at, "%Y-%m-%d %H:%M")}
               </span>
             </:col>
-            <:col :let={r} label="Via">{r.transport}</:col>
+            <:col :let={r} label="Via">
+              {r.transport}
+              <span :if={r.gateway_mac} class="text-base-content/50 text-xs">
+                · {r.gateway_mac}
+              </span>
+            </:col>
             <:col :let={r} label="Battery">
               <span class="tabular-nums">{r.battery_percent}% · {r.battery_mv} mV</span>
             </:col>

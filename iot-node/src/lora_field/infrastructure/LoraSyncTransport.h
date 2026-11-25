@@ -46,19 +46,27 @@ public:
         *responseLen = 0;
         // request = MAC · DATA frame; the MAC travels in the packet header
         if (requestLen < 6 || memcmp(request, mac, 6) != 0) return false;
-        if (requestLen - 6 > LoraPacket::MAX_PAYLOAD) return false;
+        return send(LoraPacket::TYPE_DATA, request + 6, requestLen - 6, response, responseCap, responseLen);
+    }
+
+    // Sends any packet type (DATA, STATUS, SENSORS) and waits for its ACK, with the same
+    // retries. The ACK payload is acked_seq u32 · time u32
+    bool send(uint8_t type, const uint8_t* payload, size_t len, uint8_t* response, size_t responseCap,
+              size_t* responseLen) {
+        *responseLen = 0;
+        if (len > LoraPacket::MAX_PAYLOAD) return false;
 
         for (uint8_t attempt = 0; attempt < timing.attempts; attempt++) {
             if (attempt > 0) wait(backoff());
 
             LoraPacket::Header header;
-            header.type = LoraPacket::TYPE_DATA;
+            header.type = type;
             memcpy(header.mac, mac, 6);
             if (!counter.next(&header.counter)) return false;
 
             uint8_t packet[LoraPacket::MAX_SIZE];
-            size_t len = LoraPacket::seal(cipher, header, request + 6, requestLen - 6, packet, sizeof(packet));
-            if (len == 0 || !radio.send(packet, len)) continue;
+            size_t packetLen = LoraPacket::seal(cipher, header, payload, len, packet, sizeof(packet));
+            if (packetLen == 0 || !radio.send(packet, packetLen)) continue;
 
             if (awaitAck(header.counter, response, responseCap, responseLen)) return true;
         }

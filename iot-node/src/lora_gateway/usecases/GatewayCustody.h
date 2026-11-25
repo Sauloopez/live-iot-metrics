@@ -9,6 +9,8 @@
 #include "../../shared/infrastructure/storage/MeasurementCodec.h"
 #include "../../shared/infrastructure/sync/Crc16.h"
 #include "../../shared/usecases/SyncStream.h"
+#include "../../shared/infrastructure/lora/NodeReportCodec.h"
+#include "../infrastructure/GatewayOutbox.h"
 #include "../infrastructure/OriginStores.h"
 
 // LoRa gateway node, receiving side: takes custody of the measurements of its field nodes
@@ -21,10 +23,13 @@
 // stops the frame, so the watermark never jumps over missing data. The first frame of a new
 // origin sets where its numbering starts.
 //
+// STATUS and SENSORS packets are turned into the JSON a CoAP node would post and left in the
+// outbox for GatewayForwarder; their ACK carries the same watermark and time.
+//
 // Invalid packets get no answer (bad MIC, replayed counter, unknown version...).
 class GatewayCustody {
 public:
-    enum class Outcome { Stored, BadPacket, NotData, Replay, BadFrame, NoRoom };
+    enum class Outcome { Stored, Reported, BadPacket, NotData, Replay, BadFrame, NoRoom };
 
     struct Result {
         Outcome outcome = Outcome::BadPacket;
@@ -34,9 +39,13 @@ public:
 
     static const size_t ACK_PAYLOAD_SIZE = 8;
 
-    // `epoch`: boot count of the gateway, saved before receiving anything (see LoraPacket.h)
-    GatewayCustody(IPacketCipher& cipher, OriginStores& origins, uint16_t epoch)
-        : cipher(cipher), origins(origins), epoch(epoch) {}
+    // `epoch`: boot count of the gateway, saved before receiving anything (see LoraPacket.h).
+    // `gatewayMac` goes in the `gw` key of the statuses it forwards
+    GatewayCustody(IPacketCipher& cipher, OriginStores& origins, GatewayOutbox& outbox, const uint8_t gatewayMac[6],
+                   uint16_t epoch)
+        : cipher(cipher), origins(origins), outbox(outbox), epoch(epoch) {
+        memcpy(this->gatewayMac, gatewayMac, 6);
+    }
 
     // Handles one received packet. Returns the length of the ACK written to `ack`, or 0 when
     // nothing must be sent back.
@@ -51,6 +60,9 @@ public:
         if (LoraPacket::open(cipher, packet, len, &header, frame, sizeof(frame), &frameLen) !=
             LoraPacket::Status::Ok) {
             return 0;
+        }
+        if (header.type == LoraPacket::TYPE_STATUS || header.type == LoraPacket::TYPE_SENSORS) {
+            return report(header, frame, frameLen, now, ack, cap, r);
         }
         if (header.type != LoraPacket::TYPE_DATA) {
             r.outcome = Outcome::NotData;
@@ -74,21 +86,56 @@ public:
         r.stored = store(*origin->store, frame, frameLen);
         r.custodySeq = origin->store->status().nextSeq - 1;
         r.outcome = Outcome::Stored;
-
-        uint8_t payload[ACK_PAYLOAD_SIZE];
-        LoraPacket::writeU32(payload, r.custodySeq);
-        LoraPacket::writeU32(payload + 4, now);
-        LoraPacket::Header ackHeader = header;
-        ackHeader.type = LoraPacket::TYPE_ACK;
-        ackHeader.epoch = epoch;
-        return LoraPacket::seal(cipher, ackHeader, payload, sizeof(payload), ack, cap);
+        return sealAck(header, r.custodySeq, now, ack, cap);
     }
 
 private:
     IPacketCipher& cipher;
     OriginStores& origins;
+    GatewayOutbox& outbox;
+    uint8_t gatewayMac[6];
     uint16_t epoch;
     ReplayGuard guard;
+
+    size_t report(const LoraPacket::Header& header, const uint8_t* payload, size_t len, uint32_t now, uint8_t* ack,
+                  size_t cap, Result& r) {
+        std::string json;
+        const char* path;
+        if (header.type == LoraPacket::TYPE_STATUS) {
+            NodeReportCodec::Status status;
+            if (NodeReportCodec::decodeStatus(payload, len, &status)) {
+                json = NodeReportCodec::statusJson(header.mac, gatewayMac, status);
+            }
+            path = "status";
+        } else {
+            json = NodeReportCodec::sensorsJson(header.mac, payload, len);
+            path = "sensors";
+        }
+        if (json.empty()) {
+            r.outcome = Outcome::BadFrame;
+            return 0;
+        }
+        if (!guard.accept(header.mac, header.counter)) {
+            r.outcome = Outcome::Replay;
+            return 0;
+        }
+        outbox.add(path, header.mac, json);
+
+        OriginStores::Origin* origin = origins.find(header.mac);
+        r.custodySeq = origin ? origin->store->status().nextSeq - 1 : 0;
+        r.outcome = Outcome::Reported;
+        return sealAck(header, r.custodySeq, now, ack, cap);
+    }
+
+    size_t sealAck(const LoraPacket::Header& request, uint32_t custodySeq, uint32_t now, uint8_t* ack, size_t cap) {
+        uint8_t payload[ACK_PAYLOAD_SIZE];
+        LoraPacket::writeU32(payload, custodySeq);
+        LoraPacket::writeU32(payload + 4, now);
+        LoraPacket::Header ackHeader = request;
+        ackHeader.type = LoraPacket::TYPE_ACK;
+        ackHeader.epoch = epoch;
+        return LoraPacket::seal(cipher, ackHeader, payload, sizeof(payload), ack, cap);
+    }
 
     static const size_t RECORDS_OFFSET = SyncStream::HEADER_SIZE;
 

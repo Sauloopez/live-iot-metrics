@@ -10,7 +10,8 @@
 // section 6.3). Little endian:
 //
 //   version  u8     VERSION
-//   type     u8     TYPE_DATA (field → gateway) or TYPE_ACK (gateway → field)
+//   type     u8     TYPE_DATA, TYPE_STATUS, TYPE_SENSORS (field → gateway) or
+//                   TYPE_ACK (gateway → field)
 //   mac      6      field node MAC, in both directions
 //   counter  u32    field node frame counter; an ACK repeats the counter of its DATA
 //   epoch    u16    0 in DATA; in an ACK, the gateway boot count
@@ -22,12 +23,15 @@
 //   * ACK: the gateway answers each DATA counter once per boot (ReplayGuard) and the epoch
 //     changes on every boot, so forgetting the guard after a reboot does not repeat nonces.
 //
-// Payloads: DATA carries a DATA frame (SyncStream.h); ACK carries acked_seq u32 · time u32.
+// Payloads: DATA carries a DATA frame (SyncStream.h); STATUS and SENSORS are encoded by
+// NodeReportCodec.h; ACK carries acked_seq u32 · time u32.
 class LoraPacket {
 public:
     static const uint8_t VERSION = 1;
     static const uint8_t TYPE_DATA = 0x01;
     static const uint8_t TYPE_ACK = 0x02;
+    static const uint8_t TYPE_STATUS = 0x03;
+    static const uint8_t TYPE_SENSORS = 0x04;
     static const size_t MAC_SIZE = 6;
     static const size_t HEADER_SIZE = 14;
     static const size_t MIC_SIZE = IPacketCipher::TAG_SIZE;

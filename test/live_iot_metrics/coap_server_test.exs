@@ -187,6 +187,39 @@ defmodule LiveMetrics.CoapServerTest do
                NodeStatusReport.recent(@mac)
     end
 
+    test "POST /status forwarded by a LoRa gateway node is stored as LoRa" do
+      status =
+        Jason.encode!(%{
+          "mc" => @mac,
+          "v" => "lora_field",
+          "gw" => "b4:bf:e9:04:e6:c4",
+          "b" => %{"mv" => 3800, "p" => 50}
+        })
+
+      assert {:ok, :created, _} = CoapServer.coap_post(@ch_id, ["status"], nil, content(status))
+      StatusBuffer.drain()
+
+      assert [%{transport: "lora", gateway_mac: "B4:BF:E9:04:E6:C4", variant: "lora_field"}] =
+               NodeStatusReport.recent(@mac)
+    end
+
+    test "accepts the exact status a LoRa gateway node builds (NodeReportCodec::statusJson)" do
+      # Copied from iot-node/test/test_native_gateway (test_status_codec_round_trip_and_json)
+      status =
+        ~s({"mc":"02:00:00:00:00:A1","v":"lora_field","gw":"B4:BF:E9:04:E6:C4",) <>
+          ~s("c":{"t":1762164450,"v":true},"b":{"mv":3912,"p":69},) <>
+          ~s("st":{"n":1201,"a":1000,"pd":200,"f":2097152,"tt":2228224,"fw":1,"dr":2},) <>
+          ~s("pw":{"bc":96,"aw":153000,"rr":8,"lp":false}})
+
+      assert {:ok, :created, _} = CoapServer.coap_post(@ch_id, ["status"], nil, content(status))
+      StatusBuffer.drain()
+
+      assert [report] = NodeStatusReport.recent("02:00:00:00:00:A1")
+      assert {report.transport, report.gateway_mac} == {"lora", "B4:BF:E9:04:E6:C4"}
+      assert {report.pending, report.dropped_values, report.awake_ms} == {200, 2, 153_000}
+      refute report.low_power
+    end
+
     test "invalid status or sensor lists are rejected" do
       assert CoapServer.coap_post(@ch_id, ["status"], nil, content("{}")) ==
                {:error, :bad_request}

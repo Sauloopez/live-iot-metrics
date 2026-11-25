@@ -125,17 +125,23 @@ defmodule LiveMetricsWeb.Components.NodeHealthComponents do
   defp battery_icon(percent) when percent < 70, do: "hero-battery-50"
   defp battery_icon(_percent), do: "hero-battery-100"
 
+  defp alert_label(:battery_critical), do: "Battery critical"
   defp alert_label(:low_battery), do: "Low battery"
+  defp alert_label(:data_dropped), do: "Data dropped"
   defp alert_label(:storage_almost_full), do: "Storage almost full"
   defp alert_label(:sync_overdue), do: "Sync overdue"
   defp alert_label(:clock_not_set), do: "Clock not set"
 
+  defp alert_icon(:battery_critical), do: "hero-bolt-slash"
   defp alert_icon(:low_battery), do: "hero-battery-0"
+  defp alert_icon(:data_dropped), do: "hero-exclamation-circle"
   defp alert_icon(:storage_almost_full), do: "hero-circle-stack"
   defp alert_icon(:sync_overdue), do: "hero-clock"
   defp alert_icon(:clock_not_set), do: "hero-exclamation-triangle"
 
+  defp alert_class(:battery_critical), do: "badge-error"
   defp alert_class(:low_battery), do: "badge-error"
+  defp alert_class(:data_dropped), do: "badge-error"
   defp alert_class(:storage_almost_full), do: "badge-warning"
   defp alert_class(:sync_overdue), do: "badge-warning"
   defp alert_class(:clock_not_set), do: "badge-warning"

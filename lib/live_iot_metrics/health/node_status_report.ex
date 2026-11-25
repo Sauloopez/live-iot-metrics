@@ -7,7 +7,9 @@ defmodule LiveMetrics.Health.NodeStatusReport do
   (docs/tundra/SERIAL_API.md):
 
       %{"c" => %{"t", "v"}, "b" => %{"mv", "p"},
-        "st" => %{"n", "a", "pd", "f", "tt", "fw"}, "pw" => %{"bc", "aw", "rr"}}
+        "st" => %{"n", "a", "pd", "f", "tt", "fw", "dr"}, "pw" => %{"bc", "aw", "rr", "lp"}}
+
+  A LoRa field node reports through a LoRa gateway node, whose MAC comes in `"gw"`.
   """
   use Ecto.Schema
   import Ecto.Query
@@ -21,6 +23,7 @@ defmodule LiveMetrics.Health.NodeStatusReport do
     field :mac, :string
     field :variant, :string
     field :transport, :string
+    field :gateway_mac, :string
     field :reported_at, :utc_datetime_usec
     field :battery_mv, :integer
     field :battery_percent, :integer
@@ -32,9 +35,11 @@ defmodule LiveMetrics.Health.NodeStatusReport do
     field :storage_free_bytes, :integer
     field :storage_total_bytes, :integer
     field :failed_writes, :integer
+    field :dropped_values, :integer
     field :boot_count, :integer
     field :awake_ms, :integer
     field :reset_reason, :integer
+    field :low_power, :boolean
   end
 
   @doc """
@@ -54,6 +59,7 @@ defmodule LiveMetrics.Health.NodeStatusReport do
       mac: mac,
       variant: variant,
       transport: transport,
+      gateway_mac: gateway_mac(status["gw"]),
       reported_at: DateTime.utc_now(),
       battery_mv: int(battery["mv"]),
       battery_percent: int(battery["p"]),
@@ -65,9 +71,11 @@ defmodule LiveMetrics.Health.NodeStatusReport do
       storage_free_bytes: int(storage["f"]),
       storage_total_bytes: int(storage["tt"]),
       failed_writes: int(storage["fw"]),
+      dropped_values: int(storage["dr"]),
       boot_count: int(power["bc"]),
       awake_ms: int(power["aw"]),
-      reset_reason: int(power["rr"])
+      reset_reason: int(power["rr"]),
+      low_power: power["lp"] == true
     })
   end
 
@@ -99,6 +107,9 @@ defmodule LiveMetrics.Health.NodeStatusReport do
     )
     |> Repo.all()
   end
+
+  defp gateway_mac(mac) when is_binary(mac), do: mac |> String.trim() |> String.upcase()
+  defp gateway_mac(_), do: nil
 
   defp int(value) when is_integer(value), do: value
   defp int(value) when is_float(value), do: round(value)

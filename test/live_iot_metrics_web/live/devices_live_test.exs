@@ -95,6 +95,21 @@ defmodule LiveMetricsWeb.DevicesLiveTest do
       assert has_element?(view, "#alerts-#{node.id}-sync_overdue")
     end
 
+    test "shows a critical battery and dropped measurements", %{conn: conn, node: node} do
+      {:ok, _} =
+        NodeStatusReport.record(node.mac, "coap", "coap", %{
+          "b" => %{"mv" => 3350, "p" => 1},
+          "st" => %{"dr" => 4},
+          "pw" => %{"lp" => true}
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/devices")
+
+      assert has_element?(view, "#alerts-#{node.id}-battery_critical", "Battery critical")
+      assert has_element?(view, "#alerts-#{node.id}-data_dropped", "Data dropped")
+      refute has_element?(view, "#alerts-#{node.id}-low_battery")
+    end
+
     test "the node modal lists the recent reports", %{conn: conn, node: node} do
       {:ok, view, _html} = live(conn, ~p"/devices")
       view |> element("#manage-node-#{node.id}") |> render_click()

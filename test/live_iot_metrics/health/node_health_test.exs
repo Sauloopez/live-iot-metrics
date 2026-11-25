@@ -21,9 +21,10 @@ defmodule LiveMetrics.Health.NodeHealthTest do
         "pd" => Map.get(attrs, :pending, 200),
         "f" => Map.get(attrs, :free, 1_048_576),
         "tt" => 2_097_152,
-        "fw" => 0
+        "fw" => 0,
+        "dr" => Map.get(attrs, :dropped, 0)
       },
-      "pw" => %{"bc" => 96, "aw" => 153_000, "rr" => 8}
+      "pw" => %{"bc" => 96, "aw" => 153_000, "rr" => 8, "lp" => Map.get(attrs, :low_power, false)}
     }
   end
 
@@ -45,6 +46,18 @@ defmodule LiveMetrics.Health.NodeHealthTest do
       assert {report.boot_count, report.reset_reason} == {96, 8}
       assert report.clock_valid
       assert Repo.get_by(Nodes, mac: mac)
+    end
+
+    test "stores dropped values and the critical battery flag" do
+      {:ok, report} =
+        NodeStatusReport.record(
+          unique_mac(),
+          "coap",
+          "coap",
+          status(%{dropped: 3, low_power: true})
+        )
+
+      assert {report.dropped_values, report.low_power} == {3, true}
     end
 
     test "missing sections are stored as unknown" do
@@ -99,6 +112,29 @@ defmodule LiveMetrics.Health.NodeHealthTest do
                :low_battery,
                :storage_almost_full
              ]
+    end
+
+    test "a hibernating node shows a critical battery instead of a low one" do
+      node = node_fixture()
+
+      {:ok, _} =
+        NodeStatusReport.record(
+          node.mac,
+          "isolated",
+          "usb",
+          status(%{percent: 2, low_power: true, pending: 0})
+        )
+
+      assert summary_for(node).alerts == [:battery_critical]
+    end
+
+    test "dropped measurements are flagged" do
+      node = node_fixture()
+
+      {:ok, _} =
+        NodeStatusReport.record(node.mac, "coap", "coap", status(%{dropped: 5, pending: 0}))
+
+      assert summary_for(node).alerts == [:data_dropped]
     end
 
     test "pending data without a recent sync is overdue" do

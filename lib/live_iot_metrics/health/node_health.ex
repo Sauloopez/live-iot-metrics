@@ -53,13 +53,19 @@ defmodule LiveMetrics.Health.NodeHealth do
     end)
   end
 
-  @doc "Alerts for a summary: `:low_battery`, `:storage_almost_full`, `:sync_overdue`, `:clock_not_set`."
+  @doc """
+  Alerts for a summary: `:battery_critical` (the node hibernates to protect its flash),
+  `:low_battery`, `:data_dropped` (measurements lost before being stored since the node was
+  powered on), `:storage_almost_full`, `:sync_overdue`, `:clock_not_set`.
+  """
   def alerts(%{latest: nil}, _now), do: []
 
   def alerts(%{latest: report} = summary, now) do
     [
-      (report.battery_percent != nil and report.battery_percent < @low_battery_percent) &&
-        :low_battery,
+      report.low_power == true && :battery_critical,
+      (report.low_power != true and report.battery_percent != nil and
+         report.battery_percent < @low_battery_percent) && :low_battery,
+      (is_integer(report.dropped_values) and report.dropped_values > 0) && :data_dropped,
       storage_ratio(report) > @storage_full_ratio && :storage_almost_full,
       sync_overdue?(report, summary.last_sync_at, now) && :sync_overdue,
       report.clock_valid == false && :clock_not_set
