@@ -10,6 +10,8 @@
 //   sensors            sensors stored on the node, as `sensor list` items {i, p, t, dr, pr, o, iv}
 //   battery            {mv, p} reported by `status`
 //   dropped, lowPower  `st.dr` and `pw.lp` reported by `status` (default 0 / false)
+//   lostThrough        measurements 1..lostThrough were lost (storage full): the stream
+//                      starts with a SKIP frame, like the firmware (default 0)
 //   corruptAfterSeq    damage the first frame that starts after this seq (tests the resume)
 
 export async function installFakeNode(page, options) {
@@ -20,6 +22,7 @@ export async function installFakeNode(page, options) {
     battery: { mv: 3912, p: 69 },
     dropped: 0,
     lowPower: false,
+    lostThrough: 0,
     corruptAfterSeq: null,
     ...options,
   });
@@ -34,6 +37,7 @@ function fakeNode({
   battery,
   dropped,
   lowPower,
+  lostThrough,
   corruptAfterSeq,
 }) {
   const T0 = 1762164450;
@@ -124,8 +128,22 @@ function fakeNode({
     return out;
   };
 
+  const u32 = (v) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, v >>> 24];
+
   const pump = () => {
     if (!node.streaming || node.credit === 0) return;
+    // A lost run is declared first, without using credit (SyncStream.h)
+    if (node.cursor <= lostThrough) {
+      const skip = [0x02, node.frameNo & 255, node.frameNo >> 8, ...u32(node.cursor), ...u32(lostThrough)];
+      const crc = crc16(skip);
+      skip.push(crc & 255, crc >> 8);
+      controller.enqueue(Uint8Array.from([0, ...cobs(skip), 0]));
+      node.cursor = lostThrough + 1;
+      node.frameNo++;
+      node.skips = (node.skips || 0) + 1;
+      setTimeout(pump, 2);
+      return;
+    }
     const count = Math.min(16, node.credit, node.nextSeq - node.cursor);
     if (count <= 0) {
       node.streaming = false;

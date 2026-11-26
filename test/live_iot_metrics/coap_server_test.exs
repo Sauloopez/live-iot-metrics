@@ -141,6 +141,17 @@ defmodule LiveMetrics.CoapServerTest do
                10
     end
 
+    test "POST /sync applies a SKIP in order with the measurements around it" do
+      post_sync(sync_payload(31..35))
+      post_sync(@mac_bytes <> DataFrame.build_skip(1, 11, 30))
+      post_sync(sync_payload(1..10))
+      SyncBuffer.drain()
+
+      assert Ingest.acked_seq(@mac) == 35
+      assert {35, _} = post_sync(poll_payload())
+      assert [%{from_seq: 11, to_seq: 30, lost: 20}] = LiveMetrics.Sync.NodeSyncGap.recent(@mac)
+    end
+
     test "POST /sync rejects a damaged frame without queueing it" do
       <<head::binary-size(20), byte, rest::binary>> = sync_payload(1..3)
       damaged = <<head::binary, Bitwise.bxor(byte, 0xFF), rest::binary>>

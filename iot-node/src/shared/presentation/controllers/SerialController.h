@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <esp_log.h>
 #include <functional>
 #include <vector>
 #include "SerialProtocol.h"
@@ -13,6 +14,10 @@
 // Built in: `ping`, `info` and `sensor`. Each node configuration registers the commands it
 // supports (e.g. `wifi`/`coap` for networked nodes, `time` for nodes with a clock), so a node
 // never offers commands that make no sense for it.
+//
+// The first valid command silences the core and ESP-IDF logs until the next reboot: they are
+// printed from other tasks (WiFi events, for example) and could land in the middle of a JSON
+// reply or a binary sync frame. Logs stay visible on a plain serial monitor that sends nothing.
 class SerialController {
 public:
     using Handler = std::function<void(JsonObject&)>;
@@ -47,6 +52,8 @@ public:
                 return;
             }
 
+            silenceLogs();
+
             String command = doc["command"] | "";
             JsonObject data = doc["data"].as<JsonObject>();
 
@@ -65,12 +72,20 @@ public:
     }
 
 private:
+    void silenceLogs() {
+        if (logsSilenced) return;
+        logsSilenced = true;
+        Serial.setDebugOutput(false);         // Arduino core logs (log_e, log_v, ...)
+        esp_log_level_set("*", ESP_LOG_NONE);  // ESP-IDF logs
+    }
+
     struct Command {
         String name;
         Handler handler;
     };
 
     SensorUseCases* sensorUseCases;
+    bool logsSilenced = false;
     String deviceMac;
     String variant;
     std::vector<Command> commands;

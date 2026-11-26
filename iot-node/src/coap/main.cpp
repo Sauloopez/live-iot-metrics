@@ -64,7 +64,8 @@ SensorReader sensorReader;
 
 fs::LittleFSFS dataFs;
 LittleFsFileSystem dataFiles(dataFs);
-SegmentedMeasurementStore store(dataFiles, "/m");
+// Storage full: below 32 KB free the oldest unsynced data is dropped and declared (D4)
+SegmentedMeasurementStore store(dataFiles, "/m", SegmentedMeasurementStore::DEFAULT_RECORDS_PER_SEGMENT, 32 * 1024);
 StorageTask storageTask(store);
 SyncCommands syncCommands(storageTask);
 

@@ -317,7 +317,7 @@ Un nodo CoAP con la partición de datos (`partitions/tundra.csv`) guarda cada me
 
 | Recurso         | Cuerpo                                                                       | Respuesta                                           |
 | --------------- | ---------------------------------------------------------------------------- | --------------------------------------------------- |
-| `POST /sync`    | MAC (6 bytes) · trama DATA ([formato](docs/tundra/SERIAL_API.md#trama-data)) | `acked_seq u32 · server_time u32` (_little endian_) |
+| `POST /sync`    | MAC (6 bytes) · trama DATA ([formato](docs/tundra/SERIAL_API.md#trama-data)) o SKIP ([tramo perdido](docs/tundra/SERIAL_API.md#trama-skip)) | `acked_seq u32 · server_time u32` (_little endian_) |
 | `POST /sensors` | JSON `{"mc": MAC, "d": [{"i": id, "t": tipo, "pr": precisión}]}`             | `OK`                                                |
 | `POST /status`  | JSON `{"mc": MAC, "v": variante, …}` con las claves del comando `status`; un nodo punta LoRa agrega `"gw"` (su MAC) al reenviar el de un nodo de campo | `OK`                                                |
 

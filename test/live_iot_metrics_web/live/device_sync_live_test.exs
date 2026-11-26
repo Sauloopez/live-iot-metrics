@@ -62,12 +62,38 @@ defmodule LiveMetricsWeb.DeviceSyncLiveTest do
     assert has_element?(view, "#btn-connect:not([disabled])")
   end
 
-  test "a node without storage is explained", %{conn: conn} do
+  test "a CoAP node without a store is explained", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/devices/sync")
     connect_node(view, "coap")
 
+    # Old CoAP firmware (or no data partition): `status` is not a known command
+    assert_push_event(view, "serial_request", %{ref: "status"})
+
+    render_hook(view, "serial_response", %{
+      "ref" => "status",
+      "ok" => true,
+      "response" => %{"s" => "error", "m" => "Unknown command"}
+    })
+
     assert has_element?(view, "#no-storage")
     refute has_element?(view, "#extraction-card")
+  end
+
+  test "a CoAP node with the data partition can be extracted over USB", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/devices/sync")
+    connect_node(view, "coap")
+    refute has_element?(view, "#no-storage")
+
+    report_node(view, 51, 0)
+    assert has_element?(view, "#node-summary")
+    assert has_element?(view, "#extraction-card")
+  end
+
+  test "a firmware that never stores is explained without asking", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/devices/sync")
+    connect_node(view, "legacy")
+
+    assert has_element?(view, "#no-storage")
   end
 
   test "identifying a storage node asks for its status and shows it", %{conn: conn} do

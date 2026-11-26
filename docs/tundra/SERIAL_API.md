@@ -30,11 +30,15 @@ Al arrancar, el nodo imprime `{"s":"ok","m":"Serial controller ready"}`; no resp
 | `sensor` |   ✅   |     ✅     |
 | `wifi`   |   ✅   |     —      |
 | `coap`   |   ✅   |     —      |
-| `time`   |   —    |     ✅     |
-| `status` |   —    |     ✅     |
-| `sync`   |   —    |     ✅     |
+| `time`   |  ✅¹   |     ✅     |
+| `status` |  ✅¹   |     ✅     |
+| `sync`   |  ✅¹   |     ✅     |
+
+¹ Solo con la partición `data` (`partitions/tundra.csv`): el nodo guarda las mediciones y se pueden extraer por USB además de enviarlas por CoAP. La web lo detecta por la respuesta a `status`.
 
 Un comando no disponible responde `{"s":"error","m":"Unknown command"}`.
+
+**Logs del firmware.** Hasta el primer comando el puerto también muestra los logs del core y de ESP-IDF (útil con un monitor serie). Desde el primer comando válido el nodo los silencia hasta reiniciar: salen de otras tareas (eventos WiFi, por ejemplo) y podían cortar una respuesta JSON o una trama de `sync` a la mitad. El navegador igual ignora las líneas que no son JSON.
 
 ## `ping`
 
@@ -193,3 +197,17 @@ Contenido de la trama antes de COBS (enteros en _little endian_):
 | `crc`       |     2 | CRC-16/CCITT-FALSE de todos los bytes anteriores (polinomio `0x1021`, inicio `0xFFFF`) |
 
 Una trama con CRC inválido se descarta; el navegador pide reanudar desde la última confirmación.
+
+### Trama SKIP
+
+Declara un tramo de mediciones que el nodo ya no tiene: se llenó su almacenamiento y descartó lo más antiguo (D4), o un nodo punta LoRa las perdió (D9). El servidor avanza su marca hasta `to_seq` si el tramo continúa la marca (`from_seq ≤ marca + 1`), registra lo que no tenía en `node_sync_gaps` y Devices muestra la alerta "Data lost". Si ya tenía esas mediciones, no se pierde nada. No consume crédito; el navegador la envía con el evento `sync_skip` después del lote pendiente.
+
+| Campo      | Bytes | Descripción                                 |
+| ---------- | ----: | ------------------------------------------- |
+| `type`     |     1 | `0x02` (SKIP)                               |
+| `frame_no` |     2 | Número de trama (la misma cuenta que DATA)  |
+| `from_seq` |     4 | Primer `seq` perdido                        |
+| `to_seq`   |     4 | Último `seq` perdido                        |
+| `crc`      |     2 | CRC-16/CCITT-FALSE de los 11 bytes previos  |
+
+Ejemplo (1 a 20 perdidas): `02 0000 01000000 14000000 39E2`.

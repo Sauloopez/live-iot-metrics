@@ -28,6 +28,20 @@ defmodule LiveMetrics.Sync.DataFrameTest do
              DataFrame.parse(frame)
   end
 
+  # SKIP frame of the firmware's SyncStream declaring 1..20 lost (test_native_sync)
+  @firmware_skip Base.decode16!("020000010000001400000039E2")
+
+  test "parses a SKIP frame built by the firmware" do
+    assert DataFrame.parse(@firmware_skip) ==
+             {:ok, %{type: :skip, frame_no: 0, from_seq: 1, to_seq: 20}}
+
+    assert DataFrame.build_skip(0, 1, 20) == @firmware_skip
+  end
+
+  test "rejects a SKIP that ends before it starts" do
+    assert DataFrame.parse(DataFrame.build_skip(0, 20, 1)) == {:error, "unknown frame type"}
+  end
+
   test "rejects damaged, short or foreign frames" do
     <<head::binary-size(10), byte, rest::binary>> = @firmware_frame
     damaged = <<head::binary, Bitwise.bxor(byte, 0x10), rest::binary>>
@@ -35,7 +49,7 @@ defmodule LiveMetrics.Sync.DataFrameTest do
     assert DataFrame.parse(damaged) == {:error, "bad CRC"}
     assert DataFrame.parse(<<1, 2, 3>>) == {:error, "frame too short"}
 
-    foreign = <<0x02, 0::little-16, 1::little-32, 0>>
+    foreign = <<0x05, 0::little-16, 1::little-32, 0>>
 
     assert DataFrame.parse(<<foreign::binary, DataFrame.crc16(foreign)::little-16>>) ==
              {:error, "unknown frame type"}

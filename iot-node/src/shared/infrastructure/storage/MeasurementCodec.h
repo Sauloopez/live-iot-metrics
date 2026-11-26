@@ -91,14 +91,16 @@ inline DecodeResult decode(const uint8_t* buf, size_t len, Measurement* out, siz
 #undef MEASUREMENT_CODEC_UINT
 #undef MEASUREMENT_CODEC_STEP
 
-// Store state: [version, ackedSeq, nextSeq]
+// Store state: [version 2, ackedSeq, nextSeq, lostSeq]. Version 1 had no lostSeq and is
+// still read, so a node keeps its data after a firmware update.
 inline size_t encodeState(const StoreStatus& state, uint8_t* buf, size_t len) {
     CborEncoder encoder, array;
     cbor_encoder_init(&encoder, buf, len, 0);
-    CborError err = cbor_encoder_create_array(&encoder, &array, 3);
-    err = static_cast<CborError>(err | cbor_encode_uint(&array, 1));
+    CborError err = cbor_encoder_create_array(&encoder, &array, 4);
+    err = static_cast<CborError>(err | cbor_encode_uint(&array, 2));
     err = static_cast<CborError>(err | cbor_encode_uint(&array, state.ackedSeq));
     err = static_cast<CborError>(err | cbor_encode_uint(&array, state.nextSeq));
+    err = static_cast<CborError>(err | cbor_encode_uint(&array, state.lostSeq));
     err = static_cast<CborError>(err | cbor_encoder_close_container(&encoder, &array));
     if (err != CborNoError) return 0;
     return cbor_encoder_get_buffer_size(&encoder, buf);
@@ -110,16 +112,19 @@ inline bool decodeState(const uint8_t* buf, size_t len, StoreStatus* out) {
     size_t items = 0;
     if (cbor_parser_init(buf, len, 0, &parser, &root) != CborNoError) return false;
     if (!cbor_value_is_array(&root)) return false;
-    if (cbor_value_get_array_length(&root, &items) != CborNoError || items != 3) return false;
+    if (cbor_value_get_array_length(&root, &items) != CborNoError || (items != 3 && items != 4)) return false;
     if (cbor_value_enter_container(&root, &item) != CborNoError) return false;
 
-    uint64_t version = 0, acked = 0, next = 0;
-    if (!detail::readUint(&item, &version) || version != 1) return false;
+    uint64_t version = 0, acked = 0, next = 0, lost = 0;
+    if (!detail::readUint(&item, &version)) return false;
+    if (!((version == 1 && items == 3) || (version == 2 && items == 4))) return false;
     if (!detail::readUint(&item, &acked) || !detail::readUint(&item, &next)) return false;
-    if (acked > UINT32_MAX || next > UINT32_MAX) return false;
+    if (version == 2 && !detail::readUint(&item, &lost)) return false;
+    if (acked > UINT32_MAX || next > UINT32_MAX || lost > UINT32_MAX) return false;
 
     out->ackedSeq = static_cast<uint32_t>(acked);
     out->nextSeq = static_cast<uint32_t>(next);
+    out->lostSeq = static_cast<uint32_t>(lost);
     return true;
 }
 

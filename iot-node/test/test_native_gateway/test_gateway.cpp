@@ -35,27 +35,39 @@ struct MemoryCounterStore : ICounterStore {
 class FakeServer : public ISyncTransport {
 public:
     std::map<std::vector<uint8_t>, std::vector<Measurement>> stored;
+    std::map<std::vector<uint8_t>, uint32_t> watermarks, lost;
     bool down = false;
     uint32_t exchanges = 0;
 
     bool exchange(const uint8_t* req, size_t len, uint8_t* resp, size_t cap, size_t* respLen) override {
         if (down) return false;
         exchanges++;
-        std::vector<Measurement>& node = stored[std::vector<uint8_t>(req, req + 6)];
+        std::vector<uint8_t> mac(req, req + 6);
+        std::vector<Measurement>& node = stored[mac];
+        uint32_t& watermark = watermarks[mac];
         const uint8_t* frame = req + 6;
         size_t frameLen = len - 6;
         TEST_ASSERT_EQUAL_HEX16(Crc16::compute(frame, frameLen - 2), frame[frameLen - 2] | (frame[frameLen - 1] << 8));
 
-        size_t pos = SyncStream::HEADER_SIZE;
-        for (uint8_t i = 0; i < frame[7]; i++) {
-            Measurement m;
-            size_t used = 0;
-            MeasurementCodec::decode(frame + pos, frameLen - 2 - pos, &m, &used);
-            pos += used;
-            uint32_t watermark = node.empty() ? 0 : node.back().seq;
-            if (m.seq == watermark + 1) node.push_back(m);
+        if (frame[0] == SyncStream::FRAME_SKIP) {  // like Ingest.skip
+            uint32_t from = LoraPacket::readU32(frame + 3), to = LoraPacket::readU32(frame + 7);
+            if (from <= watermark + 1 && to > watermark) {
+                lost[mac] += to - watermark;
+                watermark = to;
+            }
+        } else {
+            size_t pos = SyncStream::HEADER_SIZE;
+            for (uint8_t i = 0; i < frame[7]; i++) {
+                Measurement m;
+                size_t used = 0;
+                MeasurementCodec::decode(frame + pos, frameLen - 2 - pos, &m, &used);
+                pos += used;
+                if (m.seq == watermark + 1) {
+                    node.push_back(m);
+                    watermark = m.seq;
+                }
+            }
         }
-        uint32_t watermark = node.empty() ? 0 : node.back().seq;
         TEST_ASSERT_GREATER_OR_EQUAL(8, cap);
         LoraPacket::writeU32(resp, watermark);
         LoraPacket::writeU32(resp + 4, NOW);
@@ -64,6 +76,8 @@ public:
     }
 
     const std::vector<Measurement>& of(const uint8_t mac[6]) { return stored[std::vector<uint8_t>(mac, mac + 6)]; }
+    uint32_t lostOf(const uint8_t mac[6]) { return lost[std::vector<uint8_t>(mac, mac + 6)]; }
+    uint32_t watermarkOf(const uint8_t mac[6]) { return watermarks[std::vector<uint8_t>(mac, mac + 6)]; }
 };
 
 // The server's `POST /status` and `POST /sensors`
@@ -90,6 +104,13 @@ struct Gateway {
     ~Gateway() {
         delete custody;
         delete origins;
+    }
+
+    // Power loss that also wipes the flash: custody is gone (decision D9)
+    void wipe() {
+        fs.files.clear();
+        fs.dirs.clear();
+        reboot();
     }
 
     void reboot() {
@@ -261,9 +282,16 @@ void test_new_origin_continues_its_numbering(void) {
     TEST_ASSERT_EQUAL_UINT32(8, r.stored);
     TEST_ASSERT_EQUAL_UINT32(57, r.custodySeq);
 
-    StoreStatus s = gw.origins->find(MAC_A)->store->status();
-    TEST_ASSERT_EQUAL_UINT32(49, s.ackedSeq);  // older data never reached this gateway
-    TEST_ASSERT_EQUAL_UINT32(8, s.pending());
+    // 1..49 never reached this gateway: a gap marker, forwarded as a SKIP
+    std::vector<Measurement> kept;
+    gw.origins->find(MAC_A)->store->readFrom(1, 100, [&](const Measurement& m) {
+        kept.push_back(m);
+        return true;
+    });
+    TEST_ASSERT_EQUAL(9, kept.size());
+    TEST_ASSERT_EQUAL_UINT16(GAP_SENSOR_ID, kept[0].sensorId);
+    TEST_ASSERT_EQUAL_UINT32(49, kept[0].seq);
+    TEST_ASSERT_EQUAL_UINT32(50, kept[1].seq);
 }
 
 void test_resend_after_lost_ack_is_not_duplicated(void) {
@@ -605,6 +633,53 @@ void test_invalid_or_replayed_reports_are_dropped(void) {
     TEST_ASSERT_NULL(gw.origins->find(MAC_A));  // a status alone does not create a store
 }
 
+// --- Lost data (D4, D9) ---
+
+void test_field_node_declares_lost_data_through_the_gateway(void) {
+    Gateway gw;
+    FieldNode node(MAC_A, gw);
+    node.measure(10);
+    node.syncOnce();                   // 1..10 in custody
+    node.store.ack(10);
+    TEST_ASSERT_TRUE(node.store.recordGap(40));  // the field node lost 11..40
+    node.measure(5);                   // 41..45
+
+    RemoteSync::Result r = node.syncOnce();
+    TEST_ASSERT_TRUE(r.complete);
+    TEST_ASSERT_EQUAL_UINT32(46, gw.origins->find(MAC_A)->store->status().nextSeq);
+
+    FakeServer server;
+    GatewayForwarder forwarder;
+    for (int i = 0; i < 5; i++) forwarder.run(*gw.origins, server, 8);
+    TEST_ASSERT_EQUAL_UINT32(45, server.watermarkOf(MAC_A));
+    TEST_ASSERT_EQUAL_UINT32(30, server.lostOf(MAC_A));
+    TEST_ASSERT_EQUAL(15, server.of(MAC_A).size());
+    TEST_ASSERT_EQUAL_UINT32(0, gw.origins->find(MAC_A)->store->status().pending());
+}
+
+void test_gateway_losing_its_flash_does_not_block_the_server(void) {
+    Gateway gw;
+    FieldNode node(MAC_A, gw);
+    FakeServer server;
+    GatewayForwarder forwarder;
+
+    node.measure(16);
+    node.syncOnce();
+    forwarder.run(*gw.origins, server, 8);  // the server got 1..16
+    node.measure(16);
+    node.syncOnce();                        // 17..32 in custody, released by the field node
+    TEST_ASSERT_EQUAL_UINT32(0, node.store.status().pending());
+
+    gw.wipe();  // 17..32 are gone for good
+    node.measure(16);  // 33..48
+    TEST_ASSERT_TRUE(node.syncOnce().complete);
+    for (int i = 0; i < 5; i++) forwarder.run(*gw.origins, server, 8);
+
+    TEST_ASSERT_EQUAL_UINT32(48, server.watermarkOf(MAC_A));  // not stuck at 16
+    TEST_ASSERT_EQUAL_UINT32(16, server.lostOf(MAC_A));       // the real loss is recorded
+    TEST_ASSERT_EQUAL(32, server.of(MAC_A).size());
+}
+
 // --- End to end ---
 
 void test_lossy_link_end_to_end(void) {
@@ -669,6 +744,8 @@ int main(int, char**) {
     RUN_TEST(test_field_reports_reach_the_server_through_the_gateway);
     RUN_TEST(test_outbox_keeps_only_the_newest_status_per_node);
     RUN_TEST(test_invalid_or_replayed_reports_are_dropped);
+    RUN_TEST(test_field_node_declares_lost_data_through_the_gateway);
+    RUN_TEST(test_gateway_losing_its_flash_does_not_block_the_server);
     RUN_TEST(test_lossy_link_end_to_end);
     return UNITY_END();
 }

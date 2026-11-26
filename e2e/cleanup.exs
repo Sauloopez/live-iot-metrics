@@ -1,6 +1,6 @@
 # Deletes the data created by the end-to-end tests, so every run starts clean:
 #   * nodes with a simulated MAC (02:00:00:00:E2:*) with their sensors and readings,
-#     sync states, status reports and saved sensor configurations
+#     sync states, declared gaps, status reports and saved sensor configurations
 #   * areas and reading definitions whose name starts with "e2e-" (their readings cascade)
 #
 # Run from the project root: mix run --no-start e2e/cleanup.exs
@@ -17,6 +17,7 @@ counts =
   for {label, sql} <- [
         {"nodes", "DELETE FROM nodes WHERE mac LIKE $1"},
         {"sync states", "DELETE FROM node_sync_states WHERE mac LIKE $1"},
+        {"sync gaps", "DELETE FROM node_sync_gaps WHERE mac LIKE $1"},
         {"status reports", "DELETE FROM node_status_reports WHERE mac LIKE $1"},
         {"sensor configs", "DELETE FROM node_sensor_configs WHERE mac LIKE $1"}
       ] do

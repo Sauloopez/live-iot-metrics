@@ -22,9 +22,20 @@ defmodule LiveMetrics.Sync.CoapResources do
 
   @spec sync(binary()) :: {:ok, binary()} | {:error, String.t()}
   def sync(<<mac_bytes::binary-size(6), frame::binary>>) do
-    with {:ok, %{first_seq: first_seq, records: records}} <- DataFrame.parse(frame) do
+    with {:ok, parsed} <- DataFrame.parse(frame) do
       mac = format_mac(mac_bytes)
-      if records != <<>>, do: SyncBuffer.push(mac, first_seq, records)
+
+      case parsed do
+        %{type: :data, records: <<>>} ->
+          :ok
+
+        %{type: :data, first_seq: first_seq, records: records} ->
+          SyncBuffer.push(mac, first_seq, records)
+
+        %{type: :skip, from_seq: from, to_seq: to} ->
+          SyncBuffer.push_skip(mac, from, to)
+      end
+
       {:ok, <<SyncBuffer.watermark(mac)::little-32, System.os_time(:second)::little-32>>}
     end
   end

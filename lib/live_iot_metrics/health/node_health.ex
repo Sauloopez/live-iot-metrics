@@ -9,7 +9,7 @@ defmodule LiveMetrics.Health.NodeHealth do
   alias LiveMetrics.Health.NodeStatusReport
   alias LiveMetrics.Models.{Sensor, SensorReading}
   alias LiveMetrics.Repo
-  alias LiveMetrics.Sync.NodeSyncState
+  alias LiveMetrics.Sync.{NodeSyncGap, NodeSyncState}
 
   @low_battery_percent 20
   @storage_full_ratio 0.9
@@ -28,6 +28,7 @@ defmodule LiveMetrics.Health.NodeHealth do
     reports = NodeStatusReport.latest_two_by_mac(macs)
     syncs = last_syncs(macs)
     readings = last_readings(Enum.map(nodes, & &1.id))
+    lost = NodeSyncGap.lost_by_mac(macs)
 
     Map.new(nodes, fn node ->
       {latest, previous} =
@@ -46,6 +47,7 @@ defmodule LiveMetrics.Health.NodeHealth do
         last_reading_at: last_reading_at,
         last_seen_at: latest_of([last_reading_at, latest && latest.reported_at]),
         last_sync_at: last_sync_at,
+        lost: Map.get(lost, node.mac, 0),
         alerts: []
       }
 
@@ -56,9 +58,10 @@ defmodule LiveMetrics.Health.NodeHealth do
   @doc """
   Alerts for a summary: `:battery_critical` (the node hibernates to protect its flash),
   `:low_battery`, `:data_dropped` (measurements lost before being stored since the node was
-  powered on), `:storage_almost_full`, `:sync_overdue`, `:clock_not_set`.
+  powered on), `:data_lost` (runs of measurements the node declared lost),
+  `:storage_almost_full`, `:sync_overdue`, `:clock_not_set`.
   """
-  def alerts(%{latest: nil}, _now), do: []
+  def alerts(%{latest: nil} = summary, _now), do: lost_alert(summary)
 
   def alerts(%{latest: report} = summary, now) do
     [
@@ -71,7 +74,11 @@ defmodule LiveMetrics.Health.NodeHealth do
       report.clock_valid == false && :clock_not_set
     ]
     |> Enum.filter(& &1)
+    |> Kernel.++(lost_alert(summary))
   end
+
+  defp lost_alert(%{lost: lost}) when is_integer(lost) and lost > 0, do: [:data_lost]
+  defp lost_alert(_summary), do: []
 
   @doc "Fraction of the data partition in use (0.0 when unknown)."
   def storage_ratio(%{storage_total_bytes: total, storage_free_bytes: free})

@@ -23,9 +23,16 @@
 //   count     u8    number of measurements
 //   records   ...   `count` CBOR measurements [seq, ts, sensorId, value] back to back
 //   crc       u16   CRC-16/CCITT-FALSE of every previous byte
+//
+// SKIP frame: a run of measurements that does not exist any more (the store dropped it when
+// full, `lostSeq`, or it was lost before reaching this store, a gap marker) is declared so the
+// server moves its watermark past it instead of waiting. Uses no credit.
+//   type u8 0x02 · frame_no u16 · from_seq u32 · to_seq u32 · crc u16
 class SyncStream {
 public:
     static const uint8_t FRAME_DATA = 0x01;
+    static const uint8_t FRAME_SKIP = 0x02;
+    static const size_t SKIP_SIZE = 13;
     static const size_t HEADER_SIZE = 8;
     static const size_t CRC_SIZE = 2;
 
@@ -59,12 +66,30 @@ public:
         size_t limit = std::min<size_t>(maxPerFrame, credits);
         if (cap < maxFrameSize(limit)) return Output::None;
 
+        uint32_t lostSeq = store.status().lostSeq;
+        if (cursor <= lostSeq) {
+            *len = buildSkip(out, frameNo++, cursor, lostSeq);
+            cursor = lostSeq + 1;
+            if (lastSeq) *lastSeq = lostSeq;
+            return Output::Data;
+        }
+
         size_t pos = HEADER_SIZE;
         uint32_t first = 0;
         uint32_t last = 0;
         uint8_t count = 0;
 
+        bool gap = false;
+        Measurement marker{};
+
         store.readFrom(cursor, limit, [&](const Measurement& m) {
+            if (m.sensorId == GAP_SENSOR_ID) {  // a gap marker ends the frame
+                if (count == 0) {
+                    gap = true;
+                    marker = m;
+                }
+                return false;
+            }
             size_t used = MeasurementCodec::encode(m, out + pos, cap - pos - CRC_SIZE);
             if (used == 0) return false;
             if (count == 0) first = m.seq;
@@ -73,6 +98,13 @@ public:
             count++;
             return true;
         });
+
+        if (gap) {
+            *len = buildSkip(out, frameNo++, std::max(cursor, marker.ts), marker.seq);
+            cursor = marker.seq + 1;
+            if (lastSeq) *lastSeq = marker.seq;
+            return Output::Data;
+        }
 
         if (count == 0) {
             active = false;
@@ -92,6 +124,16 @@ public:
         frameNo++;
         if (lastSeq) *lastSeq = last;
         return Output::Data;
+    }
+
+    // Writes a SKIP frame (SKIP_SIZE bytes) declaring `from`..`to` as lost
+    static size_t buildSkip(uint8_t* out, uint16_t frameNo, uint32_t from, uint32_t to) {
+        out[0] = FRAME_SKIP;
+        writeU16(out + 1, frameNo);
+        writeU32(out + 3, from);
+        writeU32(out + 7, to);
+        writeU16(out + 11, Crc16::compute(out, 11));
+        return SKIP_SIZE;
     }
 
 private:

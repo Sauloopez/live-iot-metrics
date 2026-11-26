@@ -20,8 +20,13 @@
 // confirms, even if the gateway has no network: GatewayForwarder sends it on later.
 //
 // Only contiguous measurements are kept: resends (seq already stored) are skipped and a gap
-// stops the frame, so the watermark never jumps over missing data. The first frame of a new
-// origin sets where its numbering starts.
+// stops the frame, so the watermark never jumps over missing data (the field node resends).
+// Two exceptions store a gap marker, which the forwarder declares to the server with a SKIP
+// frame so the server does not wait forever:
+//   * a SKIP from the field node (it lost data, storage full: decision D4);
+//   * a gap before the first frame of an empty store: a new origin, or a gateway that lost
+//     its flash with data in custody (decision D9). If the server has that data, nothing is
+//     lost.
 //
 // STATUS and SENSORS packets are turned into the JSON a CoAP node would post and left in the
 // outbox for GatewayForwarder; their ACK carries the same watermark and time.
@@ -140,15 +145,26 @@ private:
     static const size_t RECORDS_OFFSET = SyncStream::HEADER_SIZE;
 
     static bool validFrame(const uint8_t* frame, size_t len) {
-        if (len < SyncStream::HEADER_SIZE + SyncStream::CRC_SIZE || frame[0] != SyncStream::FRAME_DATA) return false;
+        bool data = frame[0] == SyncStream::FRAME_DATA && len >= SyncStream::HEADER_SIZE + SyncStream::CRC_SIZE;
+        bool skip = frame[0] == SyncStream::FRAME_SKIP && len == SyncStream::SKIP_SIZE;
+        if (!data && !skip) return false;
         uint16_t crc = frame[len - 2] | (frame[len - 1] << 8);
         return Crc16::compute(frame, len - 2) == crc;
     }
 
     static uint32_t store(SegmentedMeasurementStore& store, const uint8_t* frame, size_t len) {
+        if (frame[0] == SyncStream::FRAME_SKIP) {
+            uint32_t from = LoraPacket::readU32(frame + 3);
+            uint32_t to = LoraPacket::readU32(frame + 7);
+            if (from <= store.status().nextSeq && to >= from) store.recordGap(to);
+            return 0;
+        }
+
         uint8_t count = frame[7];
         uint32_t firstSeq = LoraPacket::readU32(frame + 3);
-        if (count > 0 && firstSeq > 1) store.startAfter(firstSeq - 1);  // only does something the first time
+        StoreStatus status = store.status();
+        bool empty = status.nextSeq == 1 && status.ackedSeq == 0;
+        if (count > 0 && firstSeq > 1 && empty) store.recordGap(firstSeq - 1);
 
         const uint8_t* p = frame + RECORDS_OFFSET;
         const uint8_t* end = frame + len - SyncStream::CRC_SIZE;

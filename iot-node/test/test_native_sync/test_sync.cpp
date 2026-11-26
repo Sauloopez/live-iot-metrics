@@ -226,6 +226,63 @@ void test_empty_store_ends_immediately(void) {
     TEST_ASSERT_TRUE(stream.next(*store, buf.data(), buf.size(), &len) == SyncStream::Output::End);
 }
 
+// --- Lost runs (storage full) ---
+
+void test_stream_declares_a_lost_run_first_without_using_credit(void) {
+    store->recordGap(20);  // 1..20 lost
+    recordMany(10);        // 21..30
+
+    SyncStream stream(8);
+    stream.start(*store, 1, 8);
+    uint8_t frame[SyncStream::maxFrameSize(8)];
+    size_t len = 0;
+    uint32_t last = 0;
+
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len, &last) == SyncStream::Output::Data);
+    TEST_ASSERT_EQUAL(SyncStream::SKIP_SIZE, len);
+    TEST_ASSERT_EQUAL_UINT8(SyncStream::FRAME_SKIP, frame[0]);
+    TEST_ASSERT_EQUAL_UINT32(1, frame[3] | (frame[4] << 8) | (frame[5] << 16) | (frame[6] << 24));
+    TEST_ASSERT_EQUAL_UINT32(20, frame[7] | (frame[8] << 8) | (frame[9] << 16) | (frame[10] << 24));
+    // Same bytes the server test parses (data_frame_test.exs)
+    const uint8_t expected[] = {0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x39, 0xE2};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, frame, SyncStream::SKIP_SIZE);
+    TEST_ASSERT_EQUAL_UINT32(20, last);
+    TEST_ASSERT_EQUAL_UINT32(8, stream.credit());  // a SKIP uses no credit
+
+    ParsedFrame data;
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len) == SyncStream::Output::Data);
+    TEST_ASSERT_TRUE(parseFrame(frame, len, &data));
+    TEST_ASSERT_EQUAL_UINT32(21, data.firstSeq);
+    TEST_ASSERT_EQUAL_UINT16(1, data.frameNo);
+}
+
+void test_gap_in_the_middle_splits_the_frames(void) {
+    recordMany(5);           // 1..5
+    store->recordGap(10);    // 6..10 lost
+    recordMany(5);           // 11..15
+
+    SyncStream stream(16);
+    stream.start(*store, 1, 100);
+    uint8_t frame[SyncStream::maxFrameSize(16)];
+    size_t len = 0;
+    ParsedFrame data;
+
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len) == SyncStream::Output::Data);
+    TEST_ASSERT_TRUE(parseFrame(frame, len, &data));
+    TEST_ASSERT_EQUAL(5, data.records.size());
+
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len) == SyncStream::Output::Data);
+    TEST_ASSERT_EQUAL_UINT8(SyncStream::FRAME_SKIP, frame[0]);
+    TEST_ASSERT_EQUAL_UINT32(6, frame[3] | (frame[4] << 8));
+    TEST_ASSERT_EQUAL_UINT32(10, frame[7] | (frame[8] << 8));
+
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len) == SyncStream::Output::Data);
+    TEST_ASSERT_TRUE(parseFrame(frame, len, &data));
+    TEST_ASSERT_EQUAL_UINT32(11, data.firstSeq);
+    TEST_ASSERT_EQUAL(5, data.records.size());
+    TEST_ASSERT_TRUE(stream.next(*store, frame, sizeof(frame), &len) == SyncStream::Output::End);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_cobs_round_trips);
@@ -239,5 +296,7 @@ int main(int, char**) {
     RUN_TEST(test_resuming_after_a_cut_starts_from_the_requested_seq);
     RUN_TEST(test_damaged_frame_is_detected_by_crc);
     RUN_TEST(test_empty_store_ends_immediately);
+    RUN_TEST(test_stream_declares_a_lost_run_first_without_using_credit);
+    RUN_TEST(test_gap_in_the_middle_splits_the_frames);
     return UNITY_END();
 }

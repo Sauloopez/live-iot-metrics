@@ -36,6 +36,19 @@ Las capturas quedan en `e2e/shots/`.
 | `coap_sync.mjs`      | Almacenar y reenviar por CoAP real (`coap_sync.exs` simula el nodo): ventana, confirmación asíncrona, trama perdida y reenviada, sin inundar al servidor; el nodo aparece en Devices con su estado |
 | `charts.mjs`         | Gráficos en vivo de una lectura: tooltip, estado de rango, tabla, tema oscuro, eje en UTC, mediciones en vivo por CoAP                                                                             |
 
+## Prueba con la placa real
+
+`board_sync.mjs` no usa un nodo simulado: reemplaza `navigator.serial` por un puente hacia el puerto de la placa (Playwright no puede elegir un puerto en el diálogo de Chrome) y extrae con el navegador, la LiveView y la base reales. Antes de extraer pone la hora del nodo y agrega un sensor analógico de prueba (id 90, pin 34, cada 250 ms) que borra al terminar; `board_cleanup.exs` borra sus lecturas al empezar y al final. No está en `run_all.mjs`.
+
+```bash
+HEADLESS=1 CHROME_PATH=/usr/bin/google-chrome node board_sync.mjs 120   # segundos midiendo
+```
+
+| Variable     | Uso                                                       | Por defecto    |
+| ------------ | --------------------------------------------------------- | -------------- |
+| `BOARD_PORT` | Puerto serie de la placa                                  | `/dev/ttyUSB0` |
+| `BOARD_LOG`  | Guarda en ese archivo lo que mostró la terminal de la web | sin guardar    |
+
 ## Datos de prueba
 
 Cada prueba empieza ejecutando `cleanup.exs`, que borra lo que dejaron corridas anteriores:

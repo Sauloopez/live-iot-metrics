@@ -118,6 +118,35 @@ defmodule LiveMetrics.Sync.IngestTest do
     assert stored_values(mac) == []
   end
 
+  describe "skip/3 (a node declares measurements it lost)" do
+    alias LiveMetrics.Sync.NodeSyncGap
+
+    test "moves the watermark and records what the server did not have", %{
+      mac: mac,
+      sensors: sensors
+    } do
+      {:ok, _} = Ingest.ingest(mac, records(1..10), sensors)
+
+      assert {:ok, %{acked_seq: 40, lost: 30}} = Ingest.skip(mac, 11, 40)
+      assert [%{from_seq: 11, to_seq: 40, lost: 30}] = NodeSyncGap.recent(mac)
+
+      # Measurements after the run are accepted again
+      assert {:ok, %{acked_seq: 42, stored: 2}} = Ingest.ingest(mac, records(41..42), sensors)
+    end
+
+    test "a declared run the server already has loses nothing", %{mac: mac, sensors: sensors} do
+      {:ok, _} = Ingest.ingest(mac, records(1..30), sensors)
+      assert {:ok, %{acked_seq: 30, lost: 0}} = Ingest.skip(mac, 1, 20)
+      assert {:ok, %{acked_seq: 35, lost: 5}} = Ingest.skip(mac, 1, 35)
+      assert [%{from_seq: 31, to_seq: 35, lost: 5}] = NodeSyncGap.recent(mac)
+    end
+
+    test "a run that does not continue the watermark is ignored", %{mac: mac} do
+      assert {:ok, %{acked_seq: 0, lost: 0}} = Ingest.skip(mac, 5, 10)
+      assert NodeSyncGap.recent(mac) == []
+    end
+  end
+
   test "the MAC is matched regardless of case", %{sensors: sensors} do
     {:ok, _} = Ingest.ingest("aa:bb:cc:00:00:01", records(1..2), sensors)
     assert Ingest.acked_seq("AA:BB:CC:00:00:01") == 2

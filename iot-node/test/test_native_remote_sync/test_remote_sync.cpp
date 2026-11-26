@@ -21,6 +21,7 @@ public:
     bool async = false;  // like the real server: answer first, process in the background
     std::vector<std::pair<int, std::vector<uint8_t>>> backlog;  // exchange number, request
     uint32_t maxUnconfirmed = 0;
+    uint32_t lost = 0;  // measurements the node declared lost
 
     bool exchange(const uint8_t* req, size_t len, uint8_t* resp, size_t cap, size_t* respLen) override {
         int n = exchanges++;
@@ -43,6 +44,7 @@ public:
     }
 
     static uint32_t lastSeqOf(const uint8_t* frame) {
+        if (frame[0] == SyncStream::FRAME_SKIP) return RemoteSync::readU32(frame + 7);
         uint32_t first = frame[3] | (frame[4] << 8) | (frame[5] << 16) | (static_cast<uint32_t>(frame[6]) << 24);
         return frame[7] ? first + frame[7] - 1 : 0;
     }
@@ -60,6 +62,16 @@ public:
         size_t frameLen = len - 6;
         uint16_t crc = frame[frameLen - 2] | (frame[frameLen - 1] << 8);
         TEST_ASSERT_EQUAL_HEX16(Crc16::compute(frame, frameLen - 2), crc);
+
+        // Like Ingest.skip: a declared lost run continuing the watermark moves it
+        if (frame[0] == SyncStream::FRAME_SKIP) {
+            uint32_t from = RemoteSync::readU32(frame + 3), to = RemoteSync::readU32(frame + 7);
+            if (from <= watermark + 1 && to > watermark) {
+                lost += to - watermark;
+                watermark = to;
+            }
+            return;
+        }
 
         size_t pos = SyncStream::HEADER_SIZE;
         bool skip = n == skipFirstRecordAt;
@@ -236,6 +248,52 @@ void test_a_slow_server_is_waited_for_not_flooded(void) {
     TEST_ASSERT_EQUAL_UINT32(1, sync.nextToSend());
 }
 
+void test_lost_run_is_declared_and_the_rest_synced(void) {
+    // Storage full: the store dropped its oldest segments
+    delete store;
+    fs->capacity = 1500;
+    store = new SegmentedMeasurementStore(*fs, "/data", 16, 300);
+    store->open();
+    recordMany(200);
+    uint32_t lostSeq = store->status().lostSeq;
+    TEST_ASSERT_GREATER_THAN(0, lostSeq);
+
+    FakeServer server;
+    RemoteSync sync(MAC);
+    RemoteSync::Result r = sync.run(*store, server, 100);
+    TEST_ASSERT_TRUE(r.complete);
+    TEST_ASSERT_EQUAL_UINT32(200, server.watermark);
+    TEST_ASSERT_EQUAL_UINT32(lostSeq, server.lost);
+    TEST_ASSERT_EQUAL(200 - lostSeq, server.stored.size());
+    TEST_ASSERT_EQUAL_UINT32(lostSeq + 1, server.stored.front());
+    TEST_ASSERT_EQUAL_UINT32(0, store->status().pending());
+}
+
+void test_server_that_has_the_lost_run_loses_nothing(void) {
+    store->recordGap(30);  // e.g. a gateway's new origin: the node may have sent 1..30 elsewhere
+    recordMany(10);
+
+    FakeServer server;
+    server.watermark = 30;  // the server already has them
+    RemoteSync sync(MAC);
+    TEST_ASSERT_TRUE(sync.run(*store, server, 20).complete);
+    TEST_ASSERT_EQUAL_UINT32(0, server.lost);
+    TEST_ASSERT_EQUAL_UINT32(40, server.watermark);
+}
+
+void test_lost_run_with_an_async_server(void) {
+    store->recordGap(64);
+    recordMany(40);
+
+    FakeServer server;
+    server.async = true;
+    RemoteSync sync(MAC);
+    for (int session = 0; session < 20 && store->status().pending() > 0; session++) sync.run(*store, server, 8);
+    TEST_ASSERT_EQUAL_UINT32(0, store->status().pending());
+    TEST_ASSERT_EQUAL_UINT32(104, server.watermark);
+    TEST_ASSERT_EQUAL_UINT32(64, server.lost);
+}
+
 void test_short_answer_is_a_transport_error(void) {
     recordMany(5);
     struct Short : ISyncTransport {
@@ -269,6 +327,9 @@ int main(int, char**) {
     RUN_TEST(test_async_server_does_not_resend_while_waiting);
     RUN_TEST(test_async_server_losing_a_frame_is_recovered);
     RUN_TEST(test_a_slow_server_is_waited_for_not_flooded);
+    RUN_TEST(test_lost_run_is_declared_and_the_rest_synced);
+    RUN_TEST(test_server_that_has_the_lost_run_loses_nothing);
+    RUN_TEST(test_lost_run_with_an_async_server);
     RUN_TEST(test_short_answer_is_a_transport_error);
     RUN_TEST(test_nothing_pending_is_complete_without_traffic);
     return UNITY_END();

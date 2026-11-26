@@ -137,6 +137,16 @@ defmodule LiveMetrics.Health.NodeHealthTest do
       assert summary_for(node).alerts == [:data_dropped]
     end
 
+    test "declared lost runs are flagged" do
+      node = node_fixture()
+      {:ok, _} = NodeStatusReport.record(node.mac, "coap", "coap", status(%{pending: 0}))
+      {:ok, _} = LiveMetrics.Sync.Ingest.skip(node.mac, 1, 25)
+
+      summary = summary_for(node)
+      assert summary.lost == 25
+      assert summary.alerts == [:data_lost]
+    end
+
     test "pending data without a recent sync is overdue" do
       node = node_fixture()
       {:ok, _} = NodeStatusReport.record(node.mac, "isolated", "usb", status(%{pending: 50}))

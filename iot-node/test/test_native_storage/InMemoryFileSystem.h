@@ -16,6 +16,7 @@ public:
     uint64_t capacity = 1024 * 1024;
     bool failAppends = false;
     bool failAtomicWrites = false;
+    size_t reads = 0;  // read() calls: each one opens the file on a real flash file system
 
     bool exists(const std::string& path) override { return files.count(path) || dirs.count(path); }
 
@@ -38,6 +39,7 @@ public:
     }
 
     size_t read(const std::string& path, size_t offset, uint8_t* buf, size_t len) override {
+        reads++;
         auto it = files.find(path);
         if (it == files.end() || offset >= it->second.size()) return 0;
         size_t n = std::min(len, it->second.size() - offset);

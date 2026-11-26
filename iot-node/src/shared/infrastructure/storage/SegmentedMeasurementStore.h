@@ -23,19 +23,32 @@
 //    segment so nothing is ever appended after damaged bytes;
 //  * the state is written before deleting segments; leftovers are cleaned on the next open();
 //  * nextSeq is rebuilt from the last segment, so it is never reused after a reset.
+//
+// Storage full (decision D4): with `minFreeBytes` set, starting a segment while the file
+// system has less free space deletes the oldest unconfirmed segment. Its last seq becomes
+// `lostSeq` and the sync declares the run with a SKIP frame, so the server knows data is
+// missing instead of waiting for it forever. The newest data is kept.
+//
+// Sequential reads (a sync sends frame after frame) resume at the byte where the previous
+// readFrom() stopped instead of decoding the segment again from its start: on flash every
+// window read opens the file, so rescanning made each frame slower than the one before.
+//
+// recordGap() stores a gap marker (GAP_SENSOR_ID) in sequence: a LoRa gateway keeps the runs
+// its field nodes declared lost, in order with their measurements.
 class SegmentedMeasurementStore : public IMeasurementStore {
 public:
     static const uint32_t DEFAULT_RECORDS_PER_SEGMENT = 256;  // ~4 KB, one flash block
 
     SegmentedMeasurementStore(IFileSystem& fs, const std::string& dir = "/data",
-                              uint32_t recordsPerSegment = DEFAULT_RECORDS_PER_SEGMENT)
-        : fs(fs), dir(dir), recordsPerSegment(recordsPerSegment) {}
+                              uint32_t recordsPerSegment = DEFAULT_RECORDS_PER_SEGMENT, uint64_t minFreeBytes = 0)
+        : fs(fs), dir(dir), recordsPerSegment(recordsPerSegment), minFreeBytes(minFreeBytes) {}
 
     // Loads the state and recovers from an interrupted write. Call once before using the store.
     bool open() {
         if (!fs.mkdirs(dir)) return false;
 
-        state = {1, 0};
+        state = {1, 0, 0};
+        hint = ReadHint{0, 0, 0};
         loadState();
         segments.clear();
         currentCount = 0;
@@ -56,34 +69,29 @@ public:
             // Never append after damaged bytes: force the next record into a new segment
             currentCount = scan.clean ? scan.count : recordsPerSegment;
         }
-        state.nextSeq = std::max(state.nextSeq, state.ackedSeq + 1);
+        state.nextSeq = std::max(state.nextSeq, state.firstKept());
 
         releaseAckedSegments();
         return true;
     }
 
     bool record(uint32_t ts, uint16_t sensorId, float value, uint32_t* seqOut = nullptr) override {
+        if (sensorId == GAP_SENSOR_ID) return false;
         Measurement m{state.nextSeq, ts, sensorId, value};
-        uint8_t buf[MeasurementCodec::MAX_RECORD_SIZE];
-        size_t len = MeasurementCodec::encode(m, buf, sizeof(buf));
-        if (len == 0) return false;
-
-        bool newSegment = segments.empty() || currentCount >= recordsPerSegment;
-        uint32_t segment = newSegment ? m.seq : segments.back();
-        if (!fs.append(segmentPath(segment), buf, len)) return false;
-
-        if (newSegment) {
-            segments.push_back(segment);
-            currentCount = 0;
-        }
-        currentCount++;
-        state.nextSeq++;
+        if (!append(m)) return false;
         if (seqOut) *seqOut = m.seq;
         return true;
     }
 
+    // Declares the measurements from nextSeq to `lastSeq` as missing: the numbering jumps and
+    // the sync sends a SKIP frame for them, in order with the rest
+    bool recordGap(uint32_t lastSeq) {
+        if (lastSeq < state.nextSeq) return true;  // already past it
+        return append(Measurement{lastSeq, state.nextSeq, GAP_SENSOR_ID, 0.0f});
+    }
+
     size_t readFrom(uint32_t fromSeq, size_t maxRecords, const Visitor& visit) override {
-        fromSeq = std::max(fromSeq, state.ackedSeq + 1);
+        fromSeq = std::max(fromSeq, state.firstKept());
         if (maxRecords == 0 || fromSeq >= state.nextSeq) return 0;
 
         // Start at the last segment whose first seq is <= fromSeq
@@ -93,14 +101,20 @@ public:
         size_t visited = 0;
         bool stopped = false;
         for (; index < segments.size() && visited < maxRecords && !stopped; index++) {
-            scanSegment(segments[index], fromSeq, maxRecords - visited, [&](const Measurement& m) {
+            uint32_t first = segments[index];
+            // Continue where the previous read stopped: every record before that byte has a
+            // lower seq (records are in order and the segment only grows at its end)
+            size_t startOffset = (hint.segment == first && hint.seq == fromSeq) ? hint.offset : 0;
+            scanSegment(first, fromSeq, maxRecords - visited, [&](const Measurement& m, size_t start, size_t end) {
                 visited++;
                 if (!visit(m)) {
+                    hint = ReadHint{first, m.seq, start};
                     stopped = true;
                     return false;
                 }
+                hint = ReadHint{first, m.seq + 1, end};
                 return true;
-            });
+            }, startOffset);
         }
         return visited;
     }
@@ -120,16 +134,6 @@ public:
 
     StoreStatus status() const override { return state; }
 
-    // For a store that keeps another node's data (LoRa gateway custody): before the first
-    // record, continue that node's numbering so its measurements keep their original seq.
-    bool startAfter(uint32_t lastSeq) {
-        if (!segments.empty() || state.nextSeq != 1 || state.ackedSeq != 0) return false;
-        StoreStatus updated{lastSeq + 1, lastSeq};
-        if (!saveState(updated)) return false;
-        state = updated;
-        return true;
-    }
-
     size_t segmentCount() const { return segments.size(); }
 
 private:
@@ -139,14 +143,26 @@ private:
         bool clean = true;     // false if the segment ends with damaged or cut bytes
     };
 
-    static const size_t READ_WINDOW = 128;
+    static const size_t READ_WINDOW = 256;
+
+    // Where the last readFrom() stopped: the next record at `offset` of `segment` is the first
+    // one with seq >= `seq`
+    // No default member initializers: the ESP32 builds use C++11, where they stop it from
+    // being an aggregate
+    struct ReadHint {
+        uint32_t segment;
+        uint32_t seq;
+        size_t offset;
+    };
 
     IFileSystem& fs;
     std::string dir;
     uint32_t recordsPerSegment;
-    StoreStatus state{1, 0};
+    uint64_t minFreeBytes;
+    StoreStatus state{1, 0, 0};
     std::vector<uint32_t> segments;  // first seq of each segment, ascending
     uint32_t currentCount = 0;       // records in the last segment
+    ReadHint hint{0, 0, 0};
 
     std::string segmentPath(uint32_t first) const {
         char name[24];
@@ -175,7 +191,7 @@ private:
     void loadState() {
         uint8_t buf[32];
         size_t len = fs.read(statePath(), 0, buf, sizeof(buf));
-        StoreStatus loaded{0, 0};
+        StoreStatus loaded{0, 0, 0};
         if (len > 0 && MeasurementCodec::decodeState(buf, len, &loaded)) {
             state = loaded;
         }
@@ -191,10 +207,49 @@ private:
         return index + 1 < segments.size() ? segments[index + 1] - 1 : state.nextSeq - 1;
     }
 
-    // Deletes segments whose measurements are all confirmed
+    // Writes `m` (a measurement with seq == nextSeq, or a gap marker ending at m.seq)
+    bool append(const Measurement& m) {
+        uint8_t buf[MeasurementCodec::MAX_RECORD_SIZE];
+        size_t len = MeasurementCodec::encode(m, buf, sizeof(buf));
+        if (len == 0) return false;
+
+        bool newSegment = segments.empty() || currentCount >= recordsPerSegment;
+        if (newSegment && minFreeBytes > 0) {
+            makeRoom();
+            newSegment = segments.empty() || currentCount >= recordsPerSegment;
+        }
+        // Segments are named after the first seq they cover (a gap marker covers from nextSeq)
+        uint32_t segment = newSegment ? state.nextSeq : segments.back();
+        if (!fs.append(segmentPath(segment), buf, len)) return false;
+
+        if (newSegment) {
+            segments.push_back(segment);
+            currentCount = 0;
+        }
+        currentCount++;
+        state.nextSeq = m.seq + 1;
+        return true;
+    }
+
+    // Storage full: drops the oldest segments until there is room, remembering what was lost
+    void makeRoom() {
+        while (!segments.empty() && fs.freeBytes() < minFreeBytes) {
+            StoreStatus updated = state;
+            updated.lostSeq = std::max(state.lostSeq, lastSeqOf(0));
+            if (updated.lostSeq <= state.ackedSeq) updated.lostSeq = state.lostSeq;  // was confirmed
+            if (!saveState(updated)) return;
+            state = updated;
+            if (!fs.remove(segmentPath(segments.front()))) return;
+            segments.erase(segments.begin());
+            if (segments.empty()) currentCount = 0;
+        }
+    }
+
+    // Deletes segments whose measurements are all confirmed (or declared lost)
     void releaseAckedSegments() {
         size_t removed = 0;
-        while (removed < segments.size() && lastSeqOf(removed) <= state.ackedSeq) {
+        uint32_t released = std::max(state.ackedSeq, state.lostSeq);
+        while (removed < segments.size() && lastSeqOf(removed) <= released) {
             if (!fs.remove(segmentPath(segments[removed]))) break;  // retried on the next ack/open
             removed++;
         }
@@ -205,15 +260,17 @@ private:
         if (currentRemoved) currentCount = 0;
     }
 
-    // Decodes a segment with a small fixed buffer. Calls `visit` for records with
-    // seq >= fromSeq until `max` records were visited or the visitor returns false.
+    // Decodes a segment with a small fixed buffer, from `startOffset` (a record boundary). Calls
+    // `visit(m, start, end)` with the byte range of each record with seq >= fromSeq until `max`
+    // records were visited or the visitor returns false. `count` and `clean` describe the
+    // whole segment only when scanning from offset 0.
     template <typename Fn>
-    SegmentScan scanSegment(uint32_t first, uint32_t fromSeq, size_t max, Fn visit) {
+    SegmentScan scanSegment(uint32_t first, uint32_t fromSeq, size_t max, Fn visit, size_t startOffset = 0) {
         SegmentScan scan;
         std::string path = segmentPath(first);
         uint8_t buf[READ_WINDOW];
         size_t filled = 0;
-        size_t offset = 0;
+        size_t offset = startOffset;
         size_t visited = 0;
         bool eof = false;
 
@@ -226,6 +283,7 @@ private:
             }
 
             size_t pos = 0;
+            size_t base = offset - filled;  // file offset of buf[0]
             while (pos < filled) {
                 Measurement m;
                 size_t used = 0;
@@ -238,12 +296,13 @@ private:
                     return scan;
                 }
 
+                size_t start = base + pos;
                 pos += used;
                 scan.count++;
                 scan.lastSeq = m.seq;
                 if (m.seq >= fromSeq && visited < max) {
                     visited++;
-                    if (!callVisit(visit, m) || visited >= max) return scan;
+                    if (!callVisit(visit, m, start, base + pos) || visited >= max) return scan;
                 }
             }
 
@@ -257,10 +316,10 @@ private:
         }
     }
 
-    static bool callVisit(std::nullptr_t, const Measurement&) { return true; }
+    static bool callVisit(std::nullptr_t, const Measurement&, size_t, size_t) { return true; }
 
     template <typename Fn>
-    static bool callVisit(Fn& fn, const Measurement& m) { return fn(m); }
+    static bool callVisit(Fn& fn, const Measurement& m, size_t start, size_t end) { return fn(m, start, end); }
 };
 
 #endif // SEGMENTED_MEASUREMENT_STORE_H

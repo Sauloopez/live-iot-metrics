@@ -11,7 +11,10 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
   alias LiveMetrics.Health.NodeStatusReport
   alias LiveMetrics.Sync.Ingest
 
-  @storage_variants ~w(isolated)
+  # Firmwares that can keep measurements on the node. A CoAP node stores them only with the
+  # "data" partition (partitions/tundra.csv): it is known to have storage once it answers
+  # `status` with its store (`st`); an older CoAP node replies "Unknown command".
+  @storage_variants ~w(isolated coap)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -27,6 +30,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
     |> assign(:connected?, false)
     |> assign(:mac, nil)
     |> assign(:variant, nil)
+    |> assign(:storage, nil)
     |> assign(:node_status, nil)
     |> assign(:node_sync, nil)
     |> assign(:server_acked, 0)
@@ -42,6 +46,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
       stored: 0,
       ignored: 0,
       skipped: 0,
+      lost: 0,
       start_acked: 0,
       acked: 0,
       started_at: nil,
@@ -82,6 +87,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
      socket
      |> assign(:mac, mac)
      |> assign(:variant, params["variant"])
+     |> assign(:storage, if(params["variant"] in @storage_variants, do: nil, else: false))
      |> assign(:server_acked, Ingest.acked_seq(mac))
      |> request_node_status()}
   end
@@ -100,9 +106,18 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
     {:noreply, assign(socket, :sensors, meta)}
   end
 
-  def handle_event("serial_response", %{"ref" => "status", "ok" => true, "response" => r}, socket) do
+  def handle_event(
+        "serial_response",
+        %{"ref" => "status", "ok" => true, "response" => %{"s" => "ok", "st" => _} = r},
+        socket
+      ) do
     NodeStatusReport.record(socket.assigns.mac, socket.assigns.variant, "usb", r)
-    {:noreply, assign(socket, :node_status, r)}
+    {:noreply, socket |> assign(:node_status, r) |> assign(:storage, true)}
+  end
+
+  # No store on the node (old CoAP firmware or no data partition) or no answer
+  def handle_event("serial_response", %{"ref" => "status"}, socket) do
+    {:noreply, assign(socket, :storage, false)}
   end
 
   def handle_event(
@@ -166,6 +181,24 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
     end
   end
 
+  # The node declares a run it lost (SKIP frame): the watermark moves past it
+  def handle_event("sync_skip", %{"from" => from, "to" => to}, socket)
+      when is_integer(from) and is_integer(to) do
+    case Ingest.skip(socket.assigns.mac, from, to) do
+      {:ok, result} ->
+        sync =
+          socket.assigns.sync
+          |> Map.update!(:lost, &(&1 + result.lost))
+          |> Map.put(:acked, result.acked_seq)
+
+        {:reply, %{acked_seq: result.acked_seq},
+         socket |> assign(:sync, sync) |> assign(:server_acked, result.acked_seq)}
+
+      {:error, reason} ->
+        {:reply, %{error: format_error(reason)}, socket}
+    end
+  end
+
   def handle_event("sync_done", %{"acked_seq" => acked}, socket) do
     sync = %{
       socket.assigns.sync
@@ -205,8 +238,6 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
 
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)
-
-  defp storage_node?(variant), do: variant in @storage_variants
 
   defp percent(_part, 0), do: 0
   defp percent(part, total), do: min(round(part * 100 / total), 100)
@@ -309,7 +340,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
         </section>
 
         <div
-          :if={@mac && not storage_node?(@variant)}
+          :if={@mac && @storage == false}
           id="no-storage"
           class="alert alert-info"
         >
@@ -322,7 +353,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
 
         <%!-- Node summary --%>
         <section
-          :if={@mac && storage_node?(@variant)}
+          :if={@mac && @storage}
           id="node-summary"
           class="grid grid-cols-2 md:grid-cols-4 gap-4"
         >
@@ -370,7 +401,7 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
 
         <%!-- Extraction --%>
         <section
-          :if={@mac && storage_node?(@variant)}
+          :if={@mac && @storage}
           id="extraction-card"
           class="card bg-base-200 p-4 space-y-4"
         >
@@ -451,6 +482,9 @@ defmodule LiveMetricsWeb.DeviceSyncLive do
             <p :if={@sync.error}>{@sync.error}</p>
             <p>
               {@sync.stored} saved · {@sync.ignored} already on the server · {@sync.skipped} without a valid time
+            </p>
+            <p :if={@sync.lost > 0} id="sync-lost" class="text-warning">
+              {@sync.lost} measurement(s) lost on the node (its storage was full)
             </p>
           </div>
         </section>

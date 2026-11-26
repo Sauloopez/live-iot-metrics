@@ -8,6 +8,7 @@ const tests = [
   "definitions.mjs",
   "device_setup.mjs",
   "device_sync.mjs",
+  "device_sync_lost.mjs",
   "devices_health.mjs",
   "coap_sync.mjs",
   "charts.mjs",

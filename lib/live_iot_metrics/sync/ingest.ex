@@ -19,7 +19,7 @@ defmodule LiveMetrics.Sync.Ingest do
 
   alias LiveMetrics.Models.{NodeSensorConfig, Nodes, Sensor}
   alias LiveMetrics.Repo
-  alias LiveMetrics.Sync.{MeasurementCbor, NodeSyncState}
+  alias LiveMetrics.Sync.{MeasurementCbor, NodeSyncGap, NodeSyncState}
 
   @type sensor_meta :: %{optional(non_neg_integer()) => %{type: String.t(), precision: float()}}
 
@@ -83,6 +83,42 @@ defmodule LiveMetrics.Sync.Ingest do
         }
       end)
     end
+  end
+
+  @doc """
+  Applies a SKIP frame of `mac`: the node declares measurements `from`..`to` lost.
+
+  Accepted only if it continues the watermark (`from <= acked_seq + 1`): the watermark moves
+  to `to` and what the server did not have is recorded as a `NodeSyncGap`. A declaration of
+  data the server already has changes nothing.
+  """
+  @spec skip(String.t(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, %{acked_seq: non_neg_integer(), lost: non_neg_integer()}} | {:error, term()}
+  def skip(mac, from, to) do
+    mac = normalize_mac(mac)
+
+    Repo.transaction(fn ->
+      state = lock_state(mac)
+
+      if from <= state.acked_seq + 1 and to > state.acked_seq do
+        lost = to - state.acked_seq
+
+        Repo.insert!(%NodeSyncGap{
+          mac: mac,
+          from_seq: state.acked_seq + 1,
+          to_seq: to,
+          lost: lost
+        })
+
+        state
+        |> Ecto.Changeset.change(acked_seq: to, last_sync_at: DateTime.utc_now())
+        |> Repo.update!()
+
+        %{acked_seq: to, lost: lost}
+      else
+        %{acked_seq: state.acked_seq, lost: 0}
+      end
+    end)
   end
 
   # Keeps the run of measurements that continues the watermark without gaps

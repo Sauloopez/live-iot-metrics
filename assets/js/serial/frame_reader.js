@@ -5,7 +5,9 @@
 // Mirrors iot-node/src/shared/infrastructure/sync/{Cobs,Crc16}.h and usecases/SyncStream.h.
 
 export const FRAME_DATA = 0x01;
+export const FRAME_SKIP = 0x02;
 const HEADER_SIZE = 8;
+const SKIP_SIZE = 13;
 const CRC_SIZE = 2;
 
 export class FrameReader {
@@ -70,17 +72,29 @@ export function crc16(bytes, length = bytes.length) {
   return crc;
 }
 
-// type u8 · frame_no u16 · first_seq u32 · count u8 · CBOR records · crc u16 (little endian)
+// DATA: type u8 · frame_no u16 · first_seq u32 · count u8 · CBOR records · crc u16
+// SKIP: type u8 · frame_no u16 · from_seq u32 · to_seq u32 · crc u16 (the node lost that run)
+// (little endian)
 export function parseDataFrame(frame) {
   if (frame.length < HEADER_SIZE + CRC_SIZE) return { valid: false, reason: "short frame" };
 
   const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
   const crc = view.getUint16(frame.length - CRC_SIZE, true);
   if (crc16(frame, frame.length - CRC_SIZE) !== crc) return { valid: false, reason: "bad CRC" };
+  if (frame[0] === FRAME_SKIP && frame.length === SKIP_SIZE) {
+    return {
+      valid: true,
+      type: "skip",
+      frameNo: view.getUint16(1, true),
+      from: view.getUint32(3, true),
+      to: view.getUint32(7, true),
+    };
+  }
   if (frame[0] !== FRAME_DATA) return { valid: false, reason: "unknown frame type" };
 
   return {
     valid: true,
+    type: "data",
     frameNo: view.getUint16(1, true),
     firstSeq: view.getUint32(3, true),
     count: frame[7],
