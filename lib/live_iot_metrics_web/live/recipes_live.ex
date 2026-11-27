@@ -1,5 +1,5 @@
 defmodule LiveMetricsWeb.RecipesLive do
-  alias LiveMetricsWeb.Components.{ConfirmDialog, RecipeModal}
+  alias LiveMetricsWeb.Components.ConfirmDialog
   alias LiveMetrics.Models.{RecipeBatch, Recipes}
   use LiveMetricsWeb, :live_view
 
@@ -10,8 +10,6 @@ defmodule LiveMetricsWeb.RecipesLive do
     socket =
       socket
       |> assign(:recipes, recipes)
-      |> assign(:modal_is_open, false)
-      |> assign(:editing_recipe, nil)
       |> assign(:deleting, nil)
 
     {:ok, socket}
@@ -23,30 +21,48 @@ defmodule LiveMetricsWeb.RecipesLive do
     <LiveMetricsWeb.Layouts.app flash={@flash}>
       <div class="flex justify-between items-center mb-10">
         <h1 class="text-3xl font-bold text-primary">Reading definitions</h1>
-        <button id="btn-add-recipe" phx-click="show_add_recipe" class="btn btn-primary btn-sm">
+        <.link id="btn-add-recipe" navigate={~p"/recipes/new"} class="btn btn-primary btn-sm">
           <.icon name="hero-plus" class="w-4 h-4 mr-2" /> Add definition
-        </button>
+        </.link>
       </div>
       <.table id="recipes_table" rows={@recipes}>
-        <:col :let={recipe} label="Name">{recipe.name}</:col>
+        <:col :let={recipe} label="Name">
+          <div class="flex flex-col gap-1">
+            <span>{recipe.name}</span>
+            <span
+              :if={recipe.quality_enabled}
+              id={"recipe-quality-#{recipe.id}"}
+              class="badge badge-primary badge-soft badge-sm gap-1"
+            >
+              <.icon name="hero-beaker-mini" class="w-3.5 h-3.5" /> Quality index
+            </span>
+          </div>
+        </:col>
         <:col :let={recipe} label="Ranges">
           <%= for range <- recipe.property_ranges do %>
-            <div class="badge badge-primary flex items-center my-2">
-              <span class="text-sm">{range.sensor_type}</span>
-              <span class="text-sm">: {range.min_value} - {range.max_value}</span>
+            <div class="flex flex-wrap items-center gap-1 my-2">
+              <div class="badge badge-primary">
+                <span class="text-sm">{range.sensor_type}</span>
+                <span class="text-sm">: {range.min_value} - {range.max_value}</span>
+              </div>
+              <span
+                :if={recipe.quality_enabled}
+                class="badge badge-ghost badge-sm"
+                title="Quality curve and weight in the index (ICB)"
+              >
+                {range.curve} · w {range.weight}
+              </span>
             </div>
           <% end %>
         </:col>
         <:col :let={recipe} label="Actions">
-          <.button
+          <.link
             id={"edit-recipe-#{recipe.id}"}
-            type="button"
             class="btn btn-sm btn-ghost"
-            phx-click="edit_recipe"
-            phx-value-id={recipe.id}
+            navigate={~p"/recipes/#{recipe.id}/edit"}
           >
             <.icon name="hero-pencil-square" class="w-4 h-4" /> Edit
-          </.button>
+          </.link>
           <.button
             id={"delete-recipe-#{recipe.id}"}
             type="button"
@@ -58,9 +74,6 @@ defmodule LiveMetricsWeb.RecipesLive do
           </.button>
         </:col>
       </.table>
-      <%= if @modal_is_open do %>
-        <.live_component id="recipe_modal" editing_recipe={@editing_recipe} module={RecipeModal} />
-      <% end %>
 
       <ConfirmDialog.confirm_dialog
         :if={@deleting}
@@ -129,26 +142,6 @@ defmodule LiveMetricsWeb.RecipesLive do
   end
 
   @impl true
-  def handle_event("show_add_recipe", _, socket) do
-    {:noreply, assign(socket, :modal_is_open, true)}
-  end
-
-  @impl true
-  def handle_event("edit_recipe", %{"id" => id}, socket) do
-    recipe = Recipes.find_by_id(id)
-
-    {:noreply,
-     socket
-     |> assign(:editing_recipe, recipe)
-     |> assign(:modal_is_open, true)}
-  end
-
-  @impl true
-  def handle_event("close_add_recipe", _, socket) do
-    {:noreply, socket |> assign(:editing_recipe, nil) |> assign(:modal_is_open, false)}
-  end
-
-  @impl true
   def handle_event("ask_delete_recipe", %{"id" => id}, socket) do
     recipe = Recipes.find_by_id(id)
     batches = RecipeBatch.list_by_recipe(recipe.id)
@@ -186,16 +179,5 @@ defmodule LiveMetricsWeb.RecipesLive do
      socket
      |> assign(:deleting, nil)
      |> assign(:recipes, Recipes.find_all())}
-  end
-
-  @impl true
-  def handle_info({:recipe_saved, _recipe}, socket) do
-    socket =
-      socket
-      |> assign(:recipes, Recipes.find_all())
-      |> assign(:modal_is_open, false)
-      |> assign(:editing_recipe, nil)
-
-    {:noreply, socket}
   end
 end

@@ -78,14 +78,32 @@ defmodule LiveMetricsWeb.DashboardLiveTest do
       refute has_element?(view, "#batch-card-#{basil.id}")
     end
 
-    test "ended batches are not listed", %{conn: conn, basil: basil} do
+    test "finished batches are listed apart with a badge and their quality", %{
+      conn: conn,
+      basil: basil,
+      recipe: recipe
+    } do
+      recipe |> Ecto.Changeset.change(quality_enabled: true) |> LiveMetrics.Repo.update!()
+
       basil
-      |> Ecto.Changeset.change(ended_at: DateTime.utc_now())
+      |> Ecto.Changeset.change(ended_at: DateTime.utc_now(), quality_index: 84.2)
       |> LiveMetrics.Repo.update!()
 
       {:ok, view, _html} = live(conn, ~p"/")
 
-      refute has_element?(view, "#batch-card-#{basil.id}")
+      refute has_element?(view, "#area-batches #batch-card-#{basil.id}")
+      assert has_element?(view, "#finished-batches #batch-card-#{basil.id}")
+      assert has_element?(view, "#batch-status-#{basil.id}", "Finished")
+      assert has_element?(view, "#batch-quality-#{basil.id}.badge-success", "84.2")
+      assert has_element?(view, "#open-batch-#{basil.id}", "View history")
+      assert has_element?(view, "#finished-count", "1")
+    end
+
+    test "active batches carry an Active badge", %{conn: conn, basil: basil} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#area-batches #batch-status-#{basil.id}", "Active")
+      assert has_element?(view, "#finished-batches-empty")
     end
 
     test "starts a batch in the active area", %{conn: conn, recipe: recipe} do

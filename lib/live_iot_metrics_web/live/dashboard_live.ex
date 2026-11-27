@@ -14,7 +14,7 @@ defmodule LiveMetricsWeb.DashboardLive do
 
     active_area = List.first(areas)
     active_area_id = active_area |> maybe_get_id()
-    active_batches = get_batches_in_area(active_area_id)
+    batches = get_batches_in_area(active_area_id)
 
     socket =
       socket
@@ -23,7 +23,7 @@ defmodule LiveMetricsWeb.DashboardLive do
       |> assign(:show_add_area_modal, false)
       |> assign(:show_add_node_modal, false)
       |> assign(:show_start_batch_modal, false)
-      |> assign(:active_batches, active_batches)
+      |> assign_batches(batches)
 
     {:ok, socket}
   end
@@ -31,18 +31,24 @@ defmodule LiveMetricsWeb.DashboardLive do
   defp get_batches_in_area(area_id) do
     case area_id do
       nil -> []
-      id -> RecipeBatch.find_all_active_by_area(id)
+      id -> RecipeBatch.find_all_by_area(id)
     end
+  end
+
+  defp assign_batches(socket, batches) do
+    {active, finished} = Enum.split_with(batches, &is_nil(&1.ended_at))
+
+    socket
+    |> assign(:active_batches, active)
+    |> assign(:finished_batches, finished)
   end
 
   @impl true
   def handle_event("select_area", %{"id" => id}, socket) do
-    active_batches = get_batches_in_area(id)
-
     socket =
       socket
       |> assign(:active_area_id, id)
-      |> assign(:active_batches, active_batches)
+      |> assign_batches(get_batches_in_area(id))
 
     {:noreply, socket}
   end
@@ -66,7 +72,7 @@ defmodule LiveMetricsWeb.DashboardLive do
   def handle_info({:batch_created, _}, socket) do
     socket =
       socket
-      |> assign(:active_batches, get_batches_in_area(socket.assigns.active_area_id))
+      |> assign_batches(get_batches_in_area(socket.assigns.active_area_id))
       |> assign(:show_start_batch_modal, false)
       |> put_flash(:info, "Reading started successfully")
 
@@ -81,7 +87,7 @@ defmodule LiveMetricsWeb.DashboardLive do
       socket
       |> assign(:areas, new_areas)
       |> assign(:active_area_id, area.id)
-      |> assign(:active_batches, [])
+      |> assign_batches([])
       |> assign(:show_add_area_modal, false)
       |> put_flash(:info, "Area added successfully")
 
@@ -129,9 +135,28 @@ defmodule LiveMetricsWeb.DashboardLive do
                 </button>
               </div>
               <div class="flex justify-between items-center flex-wrap gap-4">
-                <h2 class="text-xl font-bold">Active readings</h2>
+                <h2 class="text-xl font-bold flex items-center gap-2">
+                  Active readings
+                  <span id="active-count" class="badge badge-success badge-soft badge-sm">
+                    {length(@active_batches)}
+                  </span>
+                </h2>
               </div>
-              <AreaRecipes.grid area_recipes={@active_batches} />
+              <AreaRecipes.grid id="area-batches" area_recipes={@active_batches}>
+                <:empty>No active readings in this area.</:empty>
+              </AreaRecipes.grid>
+
+              <div class="flex justify-between items-center flex-wrap gap-4 pt-2">
+                <h2 class="text-xl font-bold flex items-center gap-2">
+                  Finished readings
+                  <span id="finished-count" class="badge badge-neutral badge-soft badge-sm">
+                    {length(@finished_batches)}
+                  </span>
+                </h2>
+              </div>
+              <AreaRecipes.grid id="finished-batches" area_recipes={@finished_batches}>
+                <:empty>No finished readings yet.</:empty>
+              </AreaRecipes.grid>
             </div>
             <%= if @show_start_batch_modal do %>
               <.live_component

@@ -21,6 +21,8 @@ defmodule LiveMetricsWeb.Router do
     live "/devices", DevicesLive
     live "/devices/setup", DeviceSetupLive
     live "/recipes", RecipesLive
+    live "/recipes/new", RecipeFormLive, :new
+    live "/recipes/:id/edit", RecipeFormLive, :edit
     live "/recipe-batch/:id", RecipeBatchLive
   end
 

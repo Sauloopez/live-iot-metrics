@@ -68,9 +68,15 @@ defmodule LiveMetrics.Fixtures do
       Recipes.create(%{
         "name" => Map.get(attrs, :name, "Recipe #{System.unique_integer([:positive])}"),
         "description" => Map.get(attrs, :description, "Test recipe"),
+        "quality_enabled" => Map.get(attrs, :quality_enabled, false),
         "property_ranges" =>
           Enum.map(ranges, fn {type, min, max} ->
-            %{"sensor_type" => type, "min_value" => min, "max_value" => max}
+            range = %{"sensor_type" => type, "min_value" => min, "max_value" => max}
+
+            # Recipes that measure quality need the parameters of each range
+            if Map.get(attrs, :quality_enabled, false),
+              do: Map.merge(range, %{"curve" => "bell", "weight" => 1.0}),
+              else: range
           end)
       })
 
