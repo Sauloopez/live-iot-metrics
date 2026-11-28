@@ -5,12 +5,18 @@ defmodule LiveMetrics.Models.RecipeBatch do
   import Ecto.Query
   import Ecto.Changeset
 
+  @kinds ~w(continuous spot)
+
   schema "recipe_batch" do
     field :name, :string
     field :started_at, :utc_datetime_usec
     field :ended_at, :utc_datetime_usec
     # Final quality index (0–100), stored when the batch is finished (LiveMetrics.Quality)
     field :quality_index, :float
+    # "continuous": tracked over time, quality from the whole history.
+    # "spot": quality check of a stored biopreparation, quality from a stable window
+    # (LiveMetrics.Quality.Spot)
+    field :kind, :string, default: "continuous"
 
     belongs_to :recipe, Recipes, foreign_key: :recipe_id
     has_many :batch_sensors, BatchSensor
@@ -19,8 +25,9 @@ defmodule LiveMetrics.Models.RecipeBatch do
 
   def changeset(recipe_batch, attrs) do
     recipe_batch
-    |> cast(attrs, [:name, :started_at, :ended_at, :recipe_id])
+    |> cast(attrs, [:name, :started_at, :ended_at, :recipe_id, :kind])
     |> validate_required([:name, :started_at, :recipe_id])
+    |> validate_inclusion(:kind, @kinds)
     |> cast_assoc(:area_batch, required: true)
   end
 
@@ -125,4 +132,8 @@ defmodule LiveMetrics.Models.RecipeBatch do
   Sensor readings belong to the sensors, so they are kept.
   """
   def delete(%__MODULE__{} = recipe_batch), do: Repo.delete(recipe_batch)
+
+  @doc "Whether the batch is a spot quality check."
+  def spot?(%__MODULE__{kind: "spot"}), do: true
+  def spot?(_batch), do: false
 end

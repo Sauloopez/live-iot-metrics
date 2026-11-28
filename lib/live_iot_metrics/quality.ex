@@ -13,7 +13,7 @@ defmodule LiveMetrics.Quality do
   the end of the batch.
   """
 
-  alias LiveMetrics.Quality.ICB
+  alias LiveMetrics.Quality.{ICB, Spot}
   alias LiveMetrics.Repo
 
   @target_points 300
@@ -34,7 +34,9 @@ defmodule LiveMetrics.Quality do
         quality: %{series: [%{time, value, complete?}], final: ICB.compute/2 result} | nil
       }
 
-  `quality` is nil when the recipe does not measure quality.
+  `quality` is nil when the recipe does not measure quality. For a spot check
+  (`kind: "spot"`) there is no series: `final` is the index of the stable window and `spot`
+  holds the measurement (`LiveMetrics.Quality.Spot.batch_measurement/2`).
 
   A point is `%{time, value (average), min, max, count}`.
   """
@@ -61,7 +63,7 @@ defmodule LiveMetrics.Quality do
       to: to,
       bucket_seconds: bucket,
       sensors: sensors,
-      quality: if(quality_enabled?(batch), do: quality(batch, sensors))
+      quality: if(quality_enabled?(batch), do: quality(batch, sensors, to))
     }
   end
 
@@ -122,8 +124,15 @@ defmodule LiveMetrics.Quality do
     %{count: count, min: min, max: max, avg: avg, in_range_pct: in_range}
   end
 
+  defp quality(%{kind: "spot"} = batch, _sensors, to) do
+    spot = Spot.batch_measurement(batch, to)
+    %{series: [], final: spot.quality, spot: spot}
+  end
+
+  defp quality(batch, sensors, _to), do: quality_series(batch, sensors)
+
   # The index over time from the per-sensor series, by property type
-  defp quality(batch, sensors) do
+  defp quality_series(batch, sensors) do
     ranges = Enum.filter(batch.recipe.property_ranges || [], &(ICB.weight(&1) > 0))
     types = MapSet.new(ranges, & &1.sensor_type)
 

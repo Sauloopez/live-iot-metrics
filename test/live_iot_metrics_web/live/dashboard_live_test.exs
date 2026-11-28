@@ -129,5 +129,32 @@ defmodule LiveMetricsWeb.DashboardLiveTest do
 
       assert has_element?(detail, "#btn-attach-node")
     end
+
+    test "quality check opens the check of the active area", %{conn: conn, greenhouse: area} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      {:ok, check, _html} =
+        view |> element("#btn-quality-check") |> render_click() |> follow_redirect(conn)
+
+      assert check.module == LiveMetricsWeb.QualityCheckLive
+      assert render(check) =~ area.name
+    end
+
+    test "a running spot check is badged and its card opens the check", %{
+      conn: conn,
+      greenhouse: area
+    } do
+      recipe = recipe_fixture(quality_enabled: true, ranges: [{"ph", 6.0, 7.5}])
+      ph = sensor_fixture(node_fixture(), sensor_type: "ph")
+      {:ok, check, _} = LiveMetrics.QualityCheck.start(area.id, recipe, [ph])
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#batch-kind-#{check.id}", "Spot check")
+
+      assert has_element?(
+               view,
+               "#open-batch-#{check.id}[href='/quality-check/#{check.id}']"
+             )
+    end
   end
 end

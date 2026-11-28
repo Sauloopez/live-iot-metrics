@@ -227,6 +227,14 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
           </.link>
           <h1 class="text-3xl font-bold text-primary">Reading details</h1>
           <div class="flex-1"></div>
+          <.link
+            :if={@batch && is_nil(@batch.ended_at) && RecipeBatch.spot?(@batch)}
+            id="btn-open-check"
+            navigate={~p"/quality-check/#{@batch.id}"}
+            class="btn btn-sm btn-secondary"
+          >
+            <.icon name="hero-beaker" class="w-4 h-4" /> Open quality check
+          </.link>
           <.button
             :if={@batch && is_nil(@batch.ended_at)}
             id="btn-finish-batch"
@@ -287,6 +295,11 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
                     <span class="font-mono text-sm">
                       {Calendar.strftime(@batch.started_at, "%Y-%m-%d %H:%M:%S")}
                     </span>
+                  </div>
+
+                  <div :if={RecipeBatch.spot?(@batch)} class="flex justify-between items-center">
+                    <span class="text-base-content/70">Type</span>
+                    <span id="batch-kind" class="badge badge-info badge-soft">Spot check</span>
                   </div>
 
                   <div class="flex justify-between items-center">

@@ -45,6 +45,28 @@ defmodule LiveMetricsWeb.DevicesLiveTest do
       view |> element("#toggle-sensor-#{light.id}") |> render_click()
       assert LiveMetrics.Repo.reload!(light).active
     end
+
+    test "deactivating the node ignores the data of every sensor", %{
+      conn: conn,
+      node: node,
+      light: light
+    } do
+      {:ok, view, _html} = live(conn, ~p"/devices")
+      view |> element("#manage-node-#{node.id}") |> render_click()
+
+      view |> element("#toggle-node") |> render_click()
+      assert has_element?(view, "#node-modal-recording", "Data ignored")
+      refute LiveMetrics.Repo.reload!(light).active
+      refute LiveMetrics.Repo.reload!(node).active
+
+      view |> element("#node-modal .modal-action button") |> render_click()
+      assert has_element?(view, "#node-inactive-#{node.id}")
+
+      view |> element("#manage-node-#{node.id}") |> render_click()
+      view |> element("#toggle-node") |> render_click()
+      assert LiveMetrics.Repo.reload!(light).active
+      refute has_element?(view, "#node-modal-recording", "Data ignored")
+    end
   end
 
   test "configure via USB opens the device setup screen", %{conn: conn} do

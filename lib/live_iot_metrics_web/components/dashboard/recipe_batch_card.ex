@@ -14,6 +14,7 @@ defmodule LiveIotMetricsWeb.Dashboard.RecipeBatchCard do
     assigns =
       assigns
       |> assign(:finished?, finished?)
+      |> assign(:spot?, RecipeBatch.spot?(batch))
       |> assign(:is_new, is_new)
       |> assign(:started_str, Calendar.strftime(batch.started_at, date_format))
       |> assign(:ended_str, finished? && Calendar.strftime(batch.ended_at, date_format))
@@ -47,6 +48,13 @@ defmodule LiveIotMetricsWeb.Dashboard.RecipeBatchCard do
                 Active
               </span>
             <% end %>
+            <span
+              :if={@spot?}
+              id={"batch-kind-#{@recipe_batch.id}"}
+              class="badge badge-info badge-soft badge-sm gap-1"
+            >
+              <.icon name="hero-beaker-mini" class="w-3.5 h-3.5" /> Spot check
+            </span>
             <span :if={@is_new} class="badge badge-secondary badge-sm">New</span>
           </div>
         </div>
@@ -72,7 +80,9 @@ defmodule LiveIotMetricsWeb.Dashboard.RecipeBatchCard do
           :if={@finished? and @recipe_batch.recipe.quality_enabled}
           class="flex items-center justify-between"
         >
-          <span class="text-[11px] font-bold text-base-content/50 uppercase">Final quality</span>
+          <span class="text-[11px] font-bold text-base-content/50 uppercase">
+            {if @spot?, do: "Measured quality", else: "Final quality"}
+          </span>
           <QualityComponents.quality_badge
             id={"batch-quality-#{@recipe_batch.id}"}
             index={@recipe_batch.quality_index}
@@ -99,7 +109,12 @@ defmodule LiveIotMetricsWeb.Dashboard.RecipeBatchCard do
           <.link
             id={"open-batch-#{@recipe_batch.id}"}
             class={["btn btn-sm", if(@finished?, do: "btn-outline", else: "btn-primary")]}
-            navigate={~p"/recipe-batch/#{@recipe_batch.id}"}
+            navigate={
+              if(@spot? and not @finished?,
+                do: ~p"/quality-check/#{@recipe_batch.id}",
+                else: ~p"/recipe-batch/#{@recipe_batch.id}"
+              )
+            }
           >
             <%= if @finished? do %>
               <.icon name="hero-chart-bar-mini" class="w-4 h-4" /> View history

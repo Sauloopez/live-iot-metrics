@@ -76,6 +76,12 @@ defmodule LiveMetrics.Models.Recipes do
     end
   end
 
+  @doc "Recipes that measure quality, by name, with their ranges."
+  def find_quality_enabled do
+    from(r in __MODULE__, where: r.quality_enabled, order_by: r.name, preload: :property_ranges)
+    |> Repo.all()
+  end
+
   def find_select_options() do
     from(r in __MODULE__, select: {r.name, r.id})
     |> Repo.all()

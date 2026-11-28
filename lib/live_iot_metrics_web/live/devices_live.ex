@@ -54,7 +54,16 @@ defmodule LiveMetricsWeb.DevicesLive do
             </div>
           <% else %>
             <.table id="nodes-table" rows={@nodes}>
-              <:col :let={node} label="Name">{node.name}</:col>
+              <:col :let={node} label="Name">
+                {node.name}
+                <span
+                  :if={not node.active}
+                  id={"node-inactive-#{node.id}"}
+                  class="badge badge-warning badge-soft badge-sm ml-1"
+                >
+                  Data ignored
+                </span>
+              </:col>
               <:col :let={node} label="MAC Address">
                 <span class="font-mono text-sm">{node.mac}</span>
               </:col>

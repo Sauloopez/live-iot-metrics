@@ -24,6 +24,8 @@ defmodule LiveMetricsWeb.Router do
     live "/recipes/new", RecipeFormLive, :new
     live "/recipes/:id/edit", RecipeFormLive, :edit
     live "/recipe-batch/:id", RecipeBatchLive
+    live "/areas/:area_id/quality-check", QualityCheckLive, :new
+    live "/quality-check/:id", QualityCheckLive, :show
   end
 
   # Other scopes may use custom stacks.

@@ -129,7 +129,14 @@ defmodule LiveMetricsWeb.DashboardLive do
           <AreasTabs.tabs areas={@areas} active_area_id={@active_area_id} />
           <%= if @active_area_id do %>
             <div class="bg-base-200 rounded-box p-6 space-y-6 mt-4">
-              <div class="flex justify-end">
+              <div class="flex justify-end gap-2">
+                <.link
+                  id="btn-quality-check"
+                  navigate={~p"/areas/#{@active_area_id}/quality-check"}
+                  class="btn btn-secondary btn-outline btn-sm"
+                >
+                  <.icon name="hero-beaker" class="w-4 h-4 mr-1" /> Quality check
+                </.link>
                 <button id="btn-start-batch" phx-click="on_start_batch" class="btn btn-primary btn-sm">
                   <.icon name="hero-plus" class="w-4 h-4 mr-2" />Start reading
                 </button>

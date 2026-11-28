@@ -10,6 +10,8 @@ defmodule LiveMetrics.Models.Nodes do
     field :name, :string
     field :mac, :string
     field :description, :string
+    # A deactivated node ignores its data: all of its sensors, also the ones it reports later
+    field :active, :boolean, default: true
     timestamps()
   end
 
@@ -34,6 +36,22 @@ defmodule LiveMetrics.Models.Nodes do
     |> where([n], n.id not in subquery(actively_tracked_node_ids))
     |> order_by([n], n.name)
     |> Repo.all()
+  end
+
+  @doc """
+  Activates or deactivates the node and every sensor of it. The data of inactive sensors is
+  not stored (see the `insert_reading_in_batch` database function), and sensors the node
+  reports for the first time inherit its state.
+  """
+  def set_active(%__MODULE__{} = node, active?) when is_boolean(active?) do
+    inactivated_at = if active?, do: nil, else: DateTime.utc_now()
+
+    Repo.transaction(fn ->
+      from(s in Sensor, where: s.node_id == ^node.id and s.active != ^active?)
+      |> Repo.update_all(set: [active: active?, inactivated_at: inactivated_at])
+
+      node |> change(active: active?) |> Repo.update!()
+    end)
   end
 
   def find_with_sensors(id) do

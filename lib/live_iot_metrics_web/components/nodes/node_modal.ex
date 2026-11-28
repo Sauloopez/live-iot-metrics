@@ -34,6 +34,46 @@ defmodule LiveMetricsWeb.Components.NodeModal do
           </div>
         </div>
 
+        <div
+          id="node-modal-recording"
+          class={[
+            "flex flex-wrap items-center justify-between gap-3 rounded-box border p-4 mb-2",
+            if(@node.active, do: "border-base-300", else: "border-warning/40 bg-warning/5")
+          ]}
+        >
+          <div class="text-sm">
+            <%= if @node.active do %>
+              <p class="font-semibold">Recording data</p>
+              <p class="text-base-content/60">
+                Deactivate the node to ignore all of its data, also from sensors it reports later.
+              </p>
+            <% else %>
+              <p class="font-semibold text-warning">Data ignored</p>
+              <p class="text-base-content/60">
+                Nothing this node sends is stored. Sensors it reports for the first time start
+                inactive.
+              </p>
+            <% end %>
+          </div>
+          <button
+            id="toggle-node"
+            type="button"
+            class={[
+              "btn btn-sm",
+              if(@node.active, do: "btn-warning btn-outline", else: "btn-success")
+            ]}
+            phx-click="toggle_node"
+            phx-target={@myself}
+            data-confirm={@node.active && "Stop recording data from every sensor of this node?"}
+          >
+            <%= if @node.active do %>
+              <.icon name="hero-pause-circle" class="w-4 h-4" /> Deactivate node
+            <% else %>
+              <.icon name="hero-play-circle" class="w-4 h-4" /> Activate node
+            <% end %>
+          </button>
+        </div>
+
         <div class="divider">Sensors</div>
 
         <%= if Enum.empty?(@node.sensors) do %>
@@ -94,6 +134,15 @@ defmodule LiveMetricsWeb.Components.NodeModal do
   end
 
   @impl true
+  def handle_event("toggle_node", _params, socket) do
+    node = socket.assigns.node
+
+    case Nodes.set_active(node, not node.active) do
+      {:ok, _node} -> {:noreply, assign(socket, :node, Nodes.find_with_sensors(node.id))}
+      {:error, _reason} -> {:noreply, socket}
+    end
+  end
+
   def handle_event("toggle_sensor", %{"sensor-id" => sensor_id}, socket) do
     sensor = Enum.find(socket.assigns.node.sensors, &(&1.id == sensor_id))
 
