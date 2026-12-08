@@ -118,7 +118,7 @@ await page.waitForFunction(() => window.__node.sensors.size === 0, null, {
 t.check("delete all empties the database and the node", true);
 t.check(
   "terminal shows the conversation",
-  (await page.innerText("#serial-terminal")).includes('"action":"remove"'),
+  (await page.innerText("#serial-terminal")).includes("-> sensor remove id="),
 );
 await shot(page, "device-setup-deleted");
 

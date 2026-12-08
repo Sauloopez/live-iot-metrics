@@ -1,7 +1,7 @@
 // Simulated node behind navigator.serial for the end-to-end tests.
 //
-// Speaks the firmware serial API (docs/tundra/SERIAL_API.md): one JSON command per line,
-// responses with short keys, and `sync` DATA frames as 0x00 · COBS(frame) · 0x00 with CBOR
+// Speaks the firmware serial API (docs/tundra/SERIAL_API.md): one CLI command per line
+// (`sensor add id=1 pin=26 ...`, parsed back into {command, data}), JSON responses with short keys, and `sync` DATA frames as 0x00 · COBS(frame) · 0x00 with CBOR
 // measurements and CRC-16. The node state is exposed as `window.__node` for assertions.
 //
 // Options:
@@ -190,6 +190,54 @@ function fakeNode({
     iv: d.interval,
   });
 
+  // Same rules as the firmware (CliParser.h): `command [action] key=value`, double quotes
+  // group text and make it a string, bare numbers and true/false are typed
+  const parseCli = (line) => {
+    const tokens = [];
+    let current = null;
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quoted) {
+        if (c === "\\" && (line[i + 1] === '"' || line[i + 1] === "\\")) current.text += line[++i];
+        else if (c === '"') quoted = false;
+        else current.text += c;
+      } else if (c === " " || c === "\t") {
+        if (current) tokens.push(current);
+        current = null;
+      } else {
+        current ??= { text: "", quoted: false, eq: -1 };
+        if (c === '"') {
+          quoted = true;
+          current.quoted = true;
+        } else {
+          if (c === "=" && current.eq < 0) current.eq = current.text.length;
+          current.text += c;
+        }
+      }
+    }
+    if (current) tokens.push(current);
+
+    const [name, ...rest] = tokens;
+    const data = {};
+    rest.forEach((token, i) => {
+      if (token.eq < 0) {
+        if (i === 0) data.action = token.text;
+        return;
+      }
+      const raw = token.text.slice(token.eq + 1);
+      data[token.text.slice(0, token.eq)] =
+        token.quoted || raw === ""
+          ? raw
+          : raw === "true" || raw === "false"
+            ? raw === "true"
+            : /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(raw)
+              ? Number(raw)
+              : raw;
+    });
+    return { command: name?.text, data, line };
+  };
+
   const handle = (cmd) => {
     node.commands.push(cmd);
     const d = cmd.data || {};
@@ -286,7 +334,7 @@ function fakeNode({
           pending += new TextDecoder().decode(chunk);
           const lines = pending.split("\n");
           pending = lines.pop();
-          lines.filter(Boolean).forEach((line) => handle(JSON.parse(line)));
+          lines.filter(Boolean).forEach((line) => handle(parseCli(line)));
         },
       });
     },

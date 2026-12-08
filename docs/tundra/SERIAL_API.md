@@ -1,11 +1,30 @@
 # API serial del nodo
 
-Protocolo entre el navegador (Web Serial, pantalla `/devices/setup`) y el firmware del nodo, a 115200 baudios. Un objeto JSON por línea en cada sentido.
+Protocolo entre el navegador (Web Serial, pantallas `/devices/setup` y `/devices/sync`) y el firmware del nodo, a 115200 baudios. Una línea por comando y una por respuesta.
 
-- **Comandos** (navegador → nodo): `{"command": "...", "data": {...}}`.
-- **Respuestas** (nodo → navegador): claves de **uno o dos caracteres** para mantener las líneas cortas, porque viajan por un enlace serial lento y más adelante por LoRa.
+- **Comandos** (navegador → nodo): una línea tipo CLI, que también se puede escribir a mano en un monitor serie (`pio device monitor -b 115200`).
+- **Respuestas** (nodo → navegador): un objeto JSON con claves de **uno o dos caracteres**, para mantener las líneas cortas, porque viajan por un enlace serial lento y más adelante por LoRa.
 
-La fuente de verdad de las claves está en `iot-node/src/shared/presentation/controllers/SerialProtocol.h`; el navegador las traduce en `assets/js/hooks/web_serial_hook.js`.
+La sintaxis de los comandos se analiza en `iot-node/src/shared/presentation/controllers/CliParser.h` y el navegador la genera en `assets/js/serial/cli.js`. La fuente de verdad de las claves de respuesta está en `SerialProtocol.h`; el navegador las traduce en `assets/js/hooks/web_serial_hook.js`.
+
+## Sintaxis de los comandos
+
+```text
+<comando> [<acción>] [clave=valor ...]
+```
+
+```text
+time set ts=1762164450
+sensor add id=1 pin=26 type=temperature driver=ds18b20 interval=900000
+wifi set ssid="Mi red" password="clave con \"comillas\""
+```
+
+- Las palabras se separan con espacios. La palabra que sigue al comando, si no tiene `=`, es la **acción**.
+- **Comillas dobles** agrupan un valor con espacios. Dentro de ellas, `\"` es una comilla y `\\` una barra invertida.
+- **Tipos:** sin comillas, los enteros, decimales y `true`/`false` se leen como números y booleanos; lo demás, como texto. **Con comillas, siempre es texto.**
+- `ssid`, `password`, `host`, `type` y `driver` son **siempre texto**, aunque parezcan un número (una red WiFi llamada `1234`).
+- Un error de sintaxis responde `{"s":"error","m":"..."}` con el motivo: `Unclosed quote`, `Missing key before '='`, `Unexpected argument: ... (use key=value)`, `Empty command`.
+- Una línea que empieza con `{` se rechaza: el formato JSON de entrada ya no existe.
 
 ## Respuesta común
 
@@ -44,8 +63,8 @@ Un comando no disponible responde `{"s":"error","m":"Unknown command"}`.
 
 ## `ping`
 
-```json
-→ {"command":"ping"}
+```text
+→ ping
 ← {"s":"ok","m":"pong"}
 ```
 
@@ -53,8 +72,8 @@ Un comando no disponible responde `{"s":"error","m":"Unknown command"}`.
 
 Identifica el nodo.
 
-```json
-→ {"command":"info"}
+```text
+→ info
 ← {"s":"ok","mc":"B4:BF:E9:04:E6:C4","v":"isolated"}
 ```
 
@@ -65,11 +84,11 @@ Identifica el nodo.
 
 ## `sensor`
 
-```json
-→ {"command":"sensor","data":{"action":"add","id":1,"pin":34,"type":"temperature","driver":"analog","precision":0.0806,"offset":0,"interval":10000}}
-→ {"command":"sensor","data":{"action":"update", ...mismos campos}}
-→ {"command":"sensor","data":{"action":"remove","id":1}}
-→ {"command":"sensor","data":{"action":"list"}}
+```text
+→ sensor add id=1 pin=34 type=temperature driver=analog precision=0.0806 offset=0 interval=10000
+→ sensor update id=1 pin=34 type=temperature driver=analog precision=0.0806 offset=-1.5 interval=10000
+→ sensor remove id=1
+→ sensor list
 ← {"s":"ok","d":[{"i":1,"p":34,"t":"temperature","dr":"analog","pr":0.0806,"o":0,"iv":10000}]}
 ```
 
@@ -87,10 +106,10 @@ Respuesta de `list`, cada elemento de `d`:
 
 ## `wifi` (solo `coap`)
 
-```json
-→ {"command":"wifi","data":{"action":"set","ssid":"MiRed","password":"secreto"}}
+```text
+→ wifi set ssid=MiRed password=secreto
 ← {"s":"ok","m":"WiFi config saved"}
-→ {"command":"wifi","data":{"action":"get"}}
+→ wifi get
 ← {"s":"ok","ss":"MiRed"}
 ```
 
@@ -98,10 +117,10 @@ Respuesta de `list`, cada elemento de `d`:
 
 ## `coap` (solo `coap`)
 
-```json
-→ {"command":"coap","data":{"action":"set","host":"192.168.1.70","port":5683}}
+```text
+→ coap set host=192.168.1.70 port=5683
 ← {"s":"ok","m":"CoAP config saved"}
-→ {"command":"coap","data":{"action":"get"}}
+→ coap get
 ← {"s":"ok","h":"192.168.1.70","pt":5683}
 ```
 
@@ -109,10 +128,10 @@ Respuesta de `list`, cada elemento de `d`:
 
 ## `time` (nodos con reloj)
 
-```json
-→ {"command":"time","data":{"action":"set","ts":1762164450}}
+```text
+→ time set ts=1762164450
 ← {"s":"ok","m":"Time set"}
-→ {"command":"time","data":{"action":"get"}}
+→ time get
 ← {"s":"ok","t":1762164450,"v":true}
 ```
 
@@ -130,8 +149,8 @@ Con un DS3231 montado:
 
 Diagnóstico del DS3231 leído directamente del chip, no del reloj interno. Sirve para distinguir un mal contacto de una pila agotada.
 
-```json
-→ {"command":"rtc"}
+```text
+→ rtc
 ← {"s":"ok","pb":true,"ld":true,"r":true,"sr":true,"osf":false,"tr":true,"rt":1762164450,"t":1762164450}
 ```
 
@@ -159,8 +178,8 @@ Cómo leerlo:
 
 Escanea el bus I2C (GPIO21 SDA, GPIO22 SCL) y lee el nivel de las líneas.
 
-```json
-→ {"command":"i2c"}
+```text
+→ i2c
 ← {"s":"ok","bus":[87,104],"sda":1,"scl":1}
 ```
 
@@ -170,8 +189,8 @@ Una lista vacía o líneas en `0` indican que el módulo no tiene alimentación 
 
 ## `status` (solo `isolated`)
 
-```json
-→ {"command":"status"}
+```text
+→ status
 ← {"s":"ok",
    "c":{"t":1762164450,"v":true},
    "b":{"mv":3912,"p":69},
@@ -203,21 +222,21 @@ Una lista vacía o líneas en `0` indican que el módulo no tiene alimentación 
 
 Extracción de las mediciones guardadas con control de flujo por créditos ([PLAN.md, sección 6.1](PLAN.md#61-usb--web-serial-aislado-y-respaldo-de-todos-los-modos)). El nodo nunca envía más mediciones que el crédito vigente, y solo libera lo que el servidor confirmó.
 
-```json
-→ {"command":"sync","data":{"action":"status"}}
+```text
+→ sync status
 ← {"s":"ok","n":1201,"a":1000,"pd":200}
 
-→ {"command":"sync","data":{"action":"stream","from":1001,"credit":256}}
+→ sync stream from=1001 credit=256
 ← {"s":"ok","m":"Stream started"}
 ← <tramas DATA binarias…>
 
-→ {"command":"sync","data":{"action":"credit","ack":1128,"credit":128}}
+→ sync credit ack=1128 credit=128
 ← {"s":"ok","a":1128}
 ← <más tramas DATA…>
 
 ← {"s":"ok","m":"Stream end","l":1200}
 
-→ {"command":"sync","data":{"action":"stop"}}
+→ sync stop
 ← {"s":"ok","m":"Stream stopped"}
 ```
 
@@ -235,7 +254,7 @@ Extracción de las mediciones guardadas con control de flujo por créditos ([PLA
 
 ### Trama DATA
 
-Cada trama viaja codificada con **COBS** y entre dos bytes `0x00`: `0x00 · COBS(trama) · 0x00`. Como las líneas JSON nunca contienen `0x00`, el receptor distingue siempre tramas de respuestas.
+Cada trama viaja codificada con **COBS** y entre dos bytes `0x00`: `0x00 · COBS(trama) · 0x00`. Como las líneas de texto (comandos y respuestas JSON) nunca contienen `0x00`, el receptor distingue siempre tramas de respuestas.
 
 Contenido de la trama antes de COBS (enteros en _little endian_):
 

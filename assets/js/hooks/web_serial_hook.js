@@ -3,11 +3,14 @@
 // The LiveView owns the UI state; this hook only moves bytes:
 //   * connects to the node and reports it (`serial_connected`, `node_identified`, `node_sensors`)
 //   * runs the commands the server pushes (`serial_commands`) one at a time, waiting for each
-//     JSON response so the ESP32 serial buffer never overflows, then refreshes the sensor list
+//     JSON response so the ESP32 serial buffer never overflows, then refreshes the sensor list.
+//     Commands are objects ({command, data}) everywhere in the app and become a CLI line only
+//     when written to the port (../serial/cli.js)
 //   * answers single requests from the server (`serial_request` -> `serial_response`)
 //   * runs data extractions (`sync_start` / `sync_stop`, see ../serial/sync_engine.js)
 //   * sends WiFi / CoAP settings straight from the browser (the WiFi password never reaches
 //     the server)
+import { toCli } from "../serial/cli";
 import { FrameReader } from "../serial/frame_reader";
 import { SyncEngine } from "../serial/sync_engine";
 
@@ -260,7 +263,7 @@ export const WebSerialHook = {
   async send(command) {
     if (!this.writer) throw new Error("not connected");
 
-    const line = JSON.stringify(command);
+    const line = toCli(command);
     const response = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending = null;
@@ -270,11 +273,7 @@ export const WebSerialHook = {
     });
 
     // Logged before writing: the answer can arrive before the write resolves
-    const shown =
-      command.command === "wifi" && command.data?.password
-        ? JSON.stringify({ ...command, data: { ...command.data, password: "••••••" } })
-        : line;
-    this.log("-> " + shown);
+    this.log("-> " + toCli(command, { mask: ["password"] }));
     try {
       await this.writer.write(new TextEncoder().encode(line + "\n"));
     } catch (e) {

@@ -6,10 +6,15 @@
 #include <esp_log.h>
 #include <functional>
 #include <vector>
+#include "CliParser.h"
 #include "SerialProtocol.h"
 #include "../../usecases/SensorUseCases.h"
 
-// JSON command API over USB serial, one command per line.
+// Command API over USB serial: one CLI line per command, one JSON line per reply
+// (`time set ts=1762164450` -> `{"s":"ok","m":"Time set"}`). See CliParser.h for the syntax.
+//
+// Each line is turned into the action and parameters object the handlers read, so a handler
+// sees `{"action":"set","ts":1762164450}` whatever the line looked like.
 //
 // Built in: `ping`, `info` and `sensor`. Each node configuration registers the commands it
 // supports (e.g. `wifi`/`coap` for networked nodes, `time` for nodes with a clock), so a node
@@ -44,18 +49,18 @@ public:
             if (input.length() == 0) return;
             lastActivity = millis();
 
-            DynamicJsonDocument doc(512);
-            DeserializationError error = deserializeJson(doc, input);
-
-            if (error) {
-                SerialProtocol::error((String("Invalid JSON: ") + error.c_str()).c_str());
+            CliParser::Command line = CliParser::parse(input.c_str());
+            if (!line.ok()) {
+                SerialProtocol::error(line.error.c_str());
                 return;
             }
 
             silenceLogs();
 
-            String command = doc["command"] | "";
-            JsonObject data = doc["data"].as<JsonObject>();
+            DynamicJsonDocument doc(512);
+            JsonObject data = doc.to<JsonObject>();
+            fillData(line, data);
+            String command = line.name.c_str();
 
             if (command == "sensor") {
                 handleSensorCommand(data);
@@ -90,6 +95,31 @@ private:
     String variant;
     std::vector<Command> commands;
     uint32_t lastActivity = 0;
+
+    // Parameters that are text even when they look like a number (a WiFi network called "1234")
+    static bool isTextParameter(const std::string& key) {
+        return key == "ssid" || key == "password" || key == "host" || key == "type" || key == "driver";
+    }
+
+    static void fillData(const CliParser::Command& line, JsonObject& data) {
+        // std::string is copied into the document (a const char* would only be referenced)
+        if (!line.action.empty()) data["action"] = line.action;
+
+        for (const auto& param : line.params) {
+            const std::string& key = param.first;
+            const CliParser::Value& value = param.second;
+            if (isTextParameter(key)) {
+                data[key] = value.text;
+                continue;
+            }
+            switch (value.kind) {
+                case CliParser::Value::Kind::Integer: data[key] = value.integer; break;
+                case CliParser::Value::Kind::Real: data[key] = value.real; break;
+                case CliParser::Value::Kind::Boolean: data[key] = value.boolean; break;
+                default: data[key] = value.text; break;
+            }
+        }
+    }
 
     bool dispatchRegistered(const String& name, JsonObject& data) {
         for (Command& command : commands) {

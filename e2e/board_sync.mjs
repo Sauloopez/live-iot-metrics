@@ -16,6 +16,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import { openSync } from "node:fs";
 import tty from "node:tty";
+import { toCli } from "../assets/js/serial/cli.js";
 import {
   checker,
   gotoLive,
@@ -68,7 +69,7 @@ input.on("data", (chunk) => {
 // commands are skipped: `accept` tells this command's reply apart.
 async function command(cmd, accept = () => true, timeout = 5000) {
   text = "";
-  output.write(JSON.stringify(cmd) + "\n");
+  output.write(toCli(cmd) + "\n");
   const until = Date.now() + timeout;
   while (Date.now() < until) {
     for (const line of text.split("\n")) {
@@ -83,7 +84,7 @@ async function command(cmd, accept = () => true, timeout = 5000) {
     }
     await new Promise((r) => setTimeout(r, 20));
   }
-  throw new Error(`no reply to ${JSON.stringify(cmd)}`);
+  throw new Error(`no reply to ${toCli(cmd)}`);
 }
 
 const t = checker(

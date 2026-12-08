@@ -141,19 +141,21 @@ Cada sensor muestra si el nodo coincide con la base de datos: **Synced**, **Diff
 
 ### API serial
 
-Comandos JSON, uno por línea, a 115200 baudios. Las respuestas usan claves de uno o dos caracteres; la referencia completa de comandos y respuestas está en [`docs/tundra/SERIAL_API.md`](docs/tundra/SERIAL_API.md).
+Un comando por línea, tipo CLI, a 115200 baudios; se pueden escribir a mano en un monitor serie (`pio device monitor -b 115200`). Las respuestas son JSON con claves de uno o dos caracteres. La referencia completa de la sintaxis, los comandos y las respuestas está en [`docs/tundra/SERIAL_API.md`](docs/tundra/SERIAL_API.md).
 
-```json
-{"command":"ping"}
-{"command":"wifi","data":{"action":"set","ssid":"MiRed","password":"secreto"}}
-{"command":"wifi","data":{"action":"get"}}
-{"command":"coap","data":{"action":"set","host":"192.168.1.50","port":5683}}
-{"command":"coap","data":{"action":"get"}}
-{"command":"sensor","data":{"action":"add","id":1,"pin":34,"type":"temperature","driver":"analog","precision":0.0806,"offset":0,"interval":10000}}
-{"command":"sensor","data":{"action":"update","id":1,"pin":34,"type":"temperature","driver":"analog","precision":0.0806,"offset":-1.5,"interval":10000}}
-{"command":"sensor","data":{"action":"remove","id":1}}
-{"command":"sensor","data":{"action":"list"}}
+```text
+ping
+wifi set ssid=MiRed password=secreto
+wifi get
+coap set host=192.168.1.50 port=5683
+coap get
+sensor add id=1 pin=34 type=temperature driver=analog precision=0.0806 offset=0 interval=10000
+sensor update id=1 pin=34 type=temperature driver=analog precision=0.0806 offset=-1.5 interval=10000
+sensor remove id=1
+sensor list
 ```
+
+Los valores con espacios van entre comillas dobles: `wifi set ssid="Mi red" password="secreto"`.
 
 | Campo       | Descripción                                                        | Por defecto |
 | ----------- | ------------------------------------------------------------------ | ----------- |
