@@ -186,6 +186,103 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
     end
   end
 
+  # Turns quality on for the batch's recipe, every range a bell with weight 1
+  defp enable_quality(batch) do
+    recipe = LiveMetrics.Models.Recipes.find_by_id(batch.recipe_id)
+    recipe |> Ecto.Changeset.change(quality_enabled: true) |> LiveMetrics.Repo.update!()
+
+    for range <- recipe.property_ranges do
+      range |> Ecto.Changeset.change(curve: "bell", weight: 1.0) |> LiveMetrics.Repo.update!()
+    end
+  end
+
+  describe "finishing the batch" do
+    # Readings only count inside the tracking window: the batch and the tracking start an
+    # hour before the readings
+    setup %{batch: batch, light: light} do
+      hour_ago = DateTime.add(DateTime.utc_now(), -3600)
+      batch |> Ecto.Changeset.change(started_at: hour_ago) |> LiveMetrics.Repo.update!()
+      batch_sensor = batch_sensor_fixture(batch, light, min_value: 30.0, max_value: 90.0)
+
+      batch_sensor =
+        batch_sensor
+        |> Ecto.Changeset.change(started_at: DateTime.truncate(hour_ago, :second))
+        |> LiveMetrics.Repo.update!()
+
+      readings_fixture(light, [40.0, 50.0, 60.0])
+      %{batch_sensor: batch_sensor}
+    end
+
+    test "a definition that does not measure quality shows no index", %{
+      conn: conn,
+      batch: batch
+    } do
+      {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+
+      refute has_element?(view, "#batch-quality")
+
+      view |> element("#btn-finish-batch") |> render_click()
+      view |> element("#finish-batch-dialog-confirm") |> render_click()
+
+      refute has_element?(view, "#batch-quality")
+      assert LiveMetrics.Models.RecipeBatch.find_by_id(batch.id).quality_index == nil
+    end
+
+    test "an active batch shows its current quality index", %{conn: conn, batch: batch} do
+      enable_quality(batch)
+      {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+
+      assert has_element?(view, "#batch-status", "Active")
+      assert has_element?(view, "#batch-quality", "Current index")
+      # Light is weighted (default weight 1); soil moisture has no measurements yet
+      assert has_element?(view, "#batch-quality-part-light")
+      assert has_element?(view, "#batch-quality-partial", "soil_moisture")
+    end
+
+    test "asks for confirmation, then shows the whole history and the final index", %{
+      conn: conn,
+      batch: batch,
+      batch_sensor: batch_sensor
+    } do
+      enable_quality(batch)
+      {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+
+      view |> element("#btn-finish-batch") |> render_click()
+      assert has_element?(view, "#finish-batch-dialog", "Basil batch")
+
+      view |> element("#finish-batch-dialog-confirm") |> render_click()
+
+      assert render(view) =~ "Reading finished"
+      assert has_element?(view, "#batch-status", "Finished")
+      assert has_element?(view, "#batch-quality", "Final index")
+      refute has_element?(view, "#btn-finish-batch")
+      refute has_element?(view, "#btn-attach-node")
+
+      # Full history instead of the live chart
+      refute has_element?(view, "#chart-wrapper-sensor-chart-#{batch_sensor.id}")
+      history = "#sensor-history-#{batch_sensor.id}"
+      assert has_element?(view, "#{history}-canvas[phx-hook=ChartHook][data-history=true]")
+      assert has_element?(view, "#{history}-stats", "3")
+      assert has_element?(view, "#{history}-stats", "100.0%")
+      assert has_element?(view, "#{history}-table tbody tr")
+
+      finished = LiveMetrics.Models.RecipeBatch.find_by_id(batch.id)
+      assert finished.ended_at
+      assert is_float(finished.quality_index)
+      assert Enum.all?(finished.batch_sensors, & &1.ended_at)
+    end
+
+    test "cancel keeps the batch active", %{conn: conn, batch: batch} do
+      {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+
+      view |> element("#btn-finish-batch") |> render_click()
+      view |> element("#finish-batch-dialog-cancel") |> render_click()
+
+      refute has_element?(view, "#finish-batch-dialog")
+      assert has_element?(view, "#batch-status", "Active")
+    end
+  end
+
   describe "deleting the batch" do
     test "asks for confirmation, deletes and goes back to the dashboard", %{
       conn: conn,

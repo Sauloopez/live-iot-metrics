@@ -1,13 +1,19 @@
 defmodule LiveMetricsWeb.RecipeBatchLive do
   alias Phoenix.PubSub
   alias LiveMetrics.Models.{RecipeBatch, BatchSensor, Nodes}
-  alias LiveMetricsWeb.Components.{AttachNodeModal, ConfirmDialog, NodeModal}
+  alias LiveMetrics.Quality
+  alias LiveMetricsWeb.Components.{AttachNodeModal, ConfirmDialog, NodeModal, QualityComponents}
+  alias LiveIotMetricsWeb.SensorHistoryChart
   use LiveMetricsWeb, :live_view
+
+  # How often the quality index of an active batch is recomputed
+  @quality_refresh_ms 60_000
 
   @impl true
   def mount(%{"id" => id}, _, socket) do
     if connected?(socket) do
       PubSub.subscribe(LiveMetrics.PubSub, "sensor_readings")
+      Process.send_after(self(), :refresh_quality, @quality_refresh_ms)
     end
 
     socket =
@@ -16,6 +22,7 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
       |> assign(:show_attach_node_modal, false)
       |> assign(:managing_node_id, nil)
       |> assign(:confirm_delete?, false)
+      |> assign(:confirm_finish?, false)
       |> assign_batch(RecipeBatch.find_by_id(id))
 
     {:ok, socket}
@@ -48,6 +55,19 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
     end
 
     {:noreply, socket}
+  end
+
+  # Only active batches change; a finished one keeps its history
+  @impl true
+  def handle_info(:refresh_quality, socket) do
+    batch = socket.assigns.batch
+
+    if batch && is_nil(batch.ended_at) && Quality.quality_enabled?(batch) do
+      Process.send_after(self(), :refresh_quality, @quality_refresh_ms)
+      {:noreply, assign(socket, :history, Quality.batch_history(batch))}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -91,6 +111,34 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
   end
 
   @impl true
+  def handle_event("ask_finish_batch", _params, socket) do
+    {:noreply, assign(socket, :confirm_finish?, true)}
+  end
+
+  @impl true
+  def handle_event("cancel_finish_batch", _params, socket) do
+    {:noreply, assign(socket, :confirm_finish?, false)}
+  end
+
+  @impl true
+  def handle_event("finish_batch", _params, socket) do
+    case RecipeBatch.finish(socket.assigns.batch) do
+      {:ok, _batch} ->
+        {:noreply,
+         socket
+         |> assign(:confirm_finish?, false)
+         |> assign_batch(RecipeBatch.find_by_id(socket.assigns.recipe_batch_id))
+         |> put_flash(:info, "Reading finished")}
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> assign(:confirm_finish?, false)
+         |> put_flash(:error, "Could not finish the reading")}
+    end
+  end
+
+  @impl true
   def handle_event("show_attach_node", _params, socket) do
     {:noreply,
      socket
@@ -126,11 +174,26 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
   end
 
   defp assign_batch(socket, batch) do
+    history = batch && Quality.batch_history(batch)
+    batch = sync_quality_index(batch, history)
+
     socket
     |> assign(:batch, batch)
+    |> assign(:history, history)
     |> assign(:active_batch_sensors, active_batch_sensors(batch))
     |> assign(:sensors_by_node, group_by_node(batch))
   end
+
+  # The recipe parameters can be tuned after a batch ended: keep the stored index (shown on
+  # the dashboard) equal to the one computed with the current parameters
+  defp sync_quality_index(%RecipeBatch{ended_at: %DateTime{}} = batch, %{quality: %{} = quality}) do
+    case RecipeBatch.put_quality_index(batch, quality.final.index) do
+      {:ok, updated} -> %{updated | recipe: batch.recipe, batch_sensors: batch.batch_sensors}
+      {:error, _changeset} -> batch
+    end
+  end
+
+  defp sync_quality_index(batch, _history), do: batch
 
   defp active_batch_sensors(nil), do: []
 
@@ -164,6 +227,23 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
           </.link>
           <h1 class="text-3xl font-bold text-primary">Reading details</h1>
           <div class="flex-1"></div>
+          <.link
+            :if={@batch && is_nil(@batch.ended_at) && RecipeBatch.spot?(@batch)}
+            id="btn-open-check"
+            navigate={~p"/quality-check/#{@batch.id}"}
+            class="btn btn-sm btn-secondary"
+          >
+            <.icon name="hero-beaker" class="w-4 h-4" /> Open quality check
+          </.link>
+          <.button
+            :if={@batch && is_nil(@batch.ended_at)}
+            id="btn-finish-batch"
+            type="button"
+            class="btn btn-sm btn-primary"
+            phx-click="ask_finish_batch"
+          >
+            <.icon name="hero-flag" class="w-4 h-4" /> Finish reading
+          </.button>
           <.button
             :if={@batch}
             id="btn-delete-batch"
@@ -217,12 +297,17 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
                     </span>
                   </div>
 
+                  <div :if={RecipeBatch.spot?(@batch)} class="flex justify-between items-center">
+                    <span class="text-base-content/70">Type</span>
+                    <span id="batch-kind" class="badge badge-info badge-soft">Spot check</span>
+                  </div>
+
                   <div class="flex justify-between items-center">
                     <span class="text-base-content/70">Status</span>
                     <%= if @batch.ended_at do %>
-                      <div class="badge badge-success">Completed</div>
+                      <div id="batch-status" class="badge badge-neutral">Finished</div>
                     <% else %>
-                      <div class="badge badge-warning">Active</div>
+                      <div id="batch-status" class="badge badge-success text-white">Active</div>
                     <% end %>
                   </div>
 
@@ -249,6 +334,13 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
             </div>
           </div>
 
+          <QualityComponents.quality_card
+            :if={@history.quality}
+            id="batch-quality"
+            quality={@history.quality}
+            finished?={not is_nil(@batch.ended_at)}
+          />
+
           <div class="card bg-base-200 shadow-xl border border-base-300 mt-6">
             <div class="card-body">
               <div class="flex justify-between items-center">
@@ -256,6 +348,7 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
                   <.icon name="hero-cpu-chip" class="w-6 h-6" /> Tracked Nodes
                 </h2>
                 <button
+                  :if={is_nil(@batch.ended_at)}
                   id="btn-attach-node"
                   phx-click="show_attach_node"
                   class="btn btn-primary btn-sm"
@@ -288,7 +381,7 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
                               {node.mac}
                             </span>
                           </h3>
-                          <div :if={node} class="flex gap-2">
+                          <div :if={node && is_nil(@batch.ended_at)} class="flex gap-2">
                             <button
                               phx-click="manage_node"
                               phx-value-node-id={node.id}
@@ -338,16 +431,29 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
                                 </span>
                               </div>
 
-                              <.live_component
-                                id={"sensor-chart-#{sensor_assoc.id}"}
-                                module={LiveIotMetricsWeb.SensorLiveChart}
-                                sensor_id={sensor_assoc.sensor.id}
-                                interval={:last_hour}
-                                label={sensor_assoc.sensor.sensor_type}
-                                range_min={sensor_assoc.min_value}
-                                range_max={sensor_assoc.max_value}
-                                ended_at={sensor_assoc.ended_at}
-                              />
+                              <%= if @batch.ended_at do %>
+                                <% sensor_history = @history.sensors[sensor_assoc.id] %>
+                                <SensorHistoryChart.history_chart
+                                  id={"sensor-history-#{sensor_assoc.id}"}
+                                  label={sensor_assoc.sensor.sensor_type}
+                                  series={sensor_history.series}
+                                  stats={sensor_history.stats}
+                                  range_min={sensor_assoc.min_value}
+                                  range_max={sensor_assoc.max_value}
+                                  bucket_seconds={@history.bucket_seconds}
+                                />
+                              <% else %>
+                                <.live_component
+                                  id={"sensor-chart-#{sensor_assoc.id}"}
+                                  module={LiveIotMetricsWeb.SensorLiveChart}
+                                  sensor_id={sensor_assoc.sensor.id}
+                                  interval={:last_hour}
+                                  label={sensor_assoc.sensor.sensor_type}
+                                  range_min={sensor_assoc.min_value}
+                                  range_max={sensor_assoc.max_value}
+                                  ended_at={sensor_assoc.ended_at}
+                                />
+                              <% end %>
                             </div>
                           <% end %>
                         </div>
@@ -374,6 +480,23 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
           <% end %>
         <% end %>
       </div>
+      <ConfirmDialog.confirm_dialog
+        :if={@batch && @confirm_finish?}
+        id="finish-batch-dialog"
+        title={"Finish reading \"#{@batch.name}\"?"}
+        on_confirm="finish_batch"
+        on_cancel="cancel_finish_batch"
+        tone={:primary}
+        confirm_label="Finish"
+        confirm_icon="hero-flag"
+        busy_label="Finishing…"
+      >
+        <p>
+          Every sensor stops being tracked for this reading and the final quality index is
+          computed from its history.
+        </p>
+        <p>The reading moves to "Finished readings" and keeps its full history.</p>
+      </ConfirmDialog.confirm_dialog>
       <ConfirmDialog.confirm_dialog
         :if={@batch && @confirm_delete?}
         id="delete-batch-dialog"

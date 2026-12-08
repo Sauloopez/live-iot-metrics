@@ -8,6 +8,8 @@ defmodule LiveMetrics.Models.Recipes do
   schema "recipes" do
     field :name, :string
     field :description, :string
+    # Readings compute the quality index (ICB) with the quality parameters of the ranges
+    field :quality_enabled, :boolean, default: false
 
     has_many :batches, LiveMetrics.Models.RecipeBatch, foreign_key: :recipe_id
 
@@ -18,9 +20,19 @@ defmodule LiveMetrics.Models.Recipes do
 
   def changeset(recipe, attrs) do
     recipe
-    |> cast(attrs, [:name, :description])
+    |> cast(attrs, [:name, :description, :quality_enabled])
     |> validate_required([:name])
-    |> cast_assoc(:property_ranges, required: true)
+    |> cast_property_ranges()
+  end
+
+  # Ranges get the recipe's quality flag: their quality parameters are only kept with it
+  defp cast_property_ranges(changeset) do
+    quality? = get_field(changeset, :quality_enabled) == true
+
+    cast_assoc(changeset, :property_ranges,
+      required: true,
+      with: &LiveMetrics.Models.PropertyRange.changeset(&1, &2, quality?)
+    )
   end
 
   def find_all() do
@@ -62,6 +74,12 @@ defmodule LiveMetrics.Models.Recipes do
       0 -> Repo.delete(recipe)
       count -> {:error, {:in_use, count}}
     end
+  end
+
+  @doc "Recipes that measure quality, by name, with their ranges."
+  def find_quality_enabled do
+    from(r in __MODULE__, where: r.quality_enabled, order_by: r.name, preload: :property_ranges)
+    |> Repo.all()
   end
 
   def find_select_options() do

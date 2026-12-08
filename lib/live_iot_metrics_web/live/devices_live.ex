@@ -74,7 +74,16 @@ defmodule LiveMetricsWeb.DevicesLive do
             <div class="overflow-x-auto">
               <.table id="nodes-table" rows={@nodes}>
                 <:col :let={node} label="Node">
-                  <p class="font-medium whitespace-nowrap">{node.name}</p>
+                  <p class="font-medium whitespace-nowrap">
+                    {node.name}
+                    <span
+                      :if={not node.active}
+                      id={"node-inactive-#{node.id}"}
+                      class="badge badge-warning badge-soft badge-sm ml-1"
+                    >
+                      Data ignored
+                    </span>
+                  </p>
                   <p :if={node.name != node.mac} class="font-mono text-xs text-base-content/60">
                     {node.mac}
                   </p>

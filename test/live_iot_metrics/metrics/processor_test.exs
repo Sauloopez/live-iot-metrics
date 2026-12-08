@@ -101,4 +101,21 @@ defmodule LiveMetrics.Metrics.ProcessorTest do
     sensor = Repo.get_by!(Sensor, node_id: node.id, node_sensor_id: 1)
     assert {sensor.sensor_type, sensor.precision} == {"soil_moisture", 0.5}
   end
+
+  test "a deactivated node ignores its data, also from sensors it reports later" do
+    node = node_fixture()
+    Processor.process_batch([metric(node.mac, 1, "ph", 7.0)])
+    {:ok, _node} = Nodes.set_active(Repo.get!(Nodes, node.id), false)
+
+    Processor.process_batch([metric(node.mac, 1, "ph", 6.0), metric(node.mac, 2, "orp", -200)])
+
+    assert readings_for(node.mac, 1) == [7.0]
+    assert readings_for(node.mac, 2) == []
+    refute Repo.get_by!(Sensor, node_id: node.id, node_sensor_id: 2).active
+
+    # Activating it again records every sensor
+    {:ok, _node} = Nodes.set_active(Repo.get!(Nodes, node.id), true)
+    Processor.process_batch([metric(node.mac, 2, "orp", -210)])
+    assert readings_for(node.mac, 2) == [-210.0]
+  end
 end

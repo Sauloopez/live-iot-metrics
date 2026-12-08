@@ -78,14 +78,32 @@ defmodule LiveMetricsWeb.DashboardLiveTest do
       refute has_element?(view, "#batch-card-#{basil.id}")
     end
 
-    test "ended batches are not listed", %{conn: conn, basil: basil} do
+    test "finished batches are listed apart with a badge and their quality", %{
+      conn: conn,
+      basil: basil,
+      recipe: recipe
+    } do
+      recipe |> Ecto.Changeset.change(quality_enabled: true) |> LiveMetrics.Repo.update!()
+
       basil
-      |> Ecto.Changeset.change(ended_at: DateTime.utc_now())
+      |> Ecto.Changeset.change(ended_at: DateTime.utc_now(), quality_index: 84.2)
       |> LiveMetrics.Repo.update!()
 
       {:ok, view, _html} = live(conn, ~p"/")
 
-      refute has_element?(view, "#batch-card-#{basil.id}")
+      refute has_element?(view, "#area-batches #batch-card-#{basil.id}")
+      assert has_element?(view, "#finished-batches #batch-card-#{basil.id}")
+      assert has_element?(view, "#batch-status-#{basil.id}", "Finished")
+      assert has_element?(view, "#batch-quality-#{basil.id}.badge-success", "84.2")
+      assert has_element?(view, "#open-batch-#{basil.id}", "View history")
+      assert has_element?(view, "#finished-count", "1")
+    end
+
+    test "active batches carry an Active badge", %{conn: conn, basil: basil} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#area-batches #batch-status-#{basil.id}", "Active")
+      assert has_element?(view, "#finished-batches-empty")
     end
 
     test "starts a batch in the active area", %{conn: conn, recipe: recipe} do
@@ -110,6 +128,33 @@ defmodule LiveMetricsWeb.DashboardLiveTest do
         view |> element("#open-batch-#{basil.id}") |> render_click() |> follow_redirect(conn)
 
       assert has_element?(detail, "#btn-attach-node")
+    end
+
+    test "quality check opens the check of the active area", %{conn: conn, greenhouse: area} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      {:ok, check, _html} =
+        view |> element("#btn-quality-check") |> render_click() |> follow_redirect(conn)
+
+      assert check.module == LiveMetricsWeb.QualityCheckLive
+      assert render(check) =~ area.name
+    end
+
+    test "a running spot check is badged and its card opens the check", %{
+      conn: conn,
+      greenhouse: area
+    } do
+      recipe = recipe_fixture(quality_enabled: true, ranges: [{"ph", 6.0, 7.5}])
+      ph = sensor_fixture(node_fixture(), sensor_type: "ph")
+      {:ok, check, _} = LiveMetrics.QualityCheck.start(area.id, recipe, [ph])
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#batch-kind-#{check.id}", "Spot check")
+
+      assert has_element?(
+               view,
+               "#open-batch-#{check.id}[href='/quality-check/#{check.id}']"
+             )
     end
   end
 end

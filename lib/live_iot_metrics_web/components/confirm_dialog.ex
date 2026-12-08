@@ -24,6 +24,14 @@ defmodule LiveMetricsWeb.Components.ConfirmDialog do
   attr :on_cancel, :string, required: true, doc: "event sent on cancel, backdrop click or Escape"
   attr :confirm_label, :string, default: "Delete"
   attr :blocked, :boolean, default: false, doc: "hide the confirm button"
+
+  attr :tone, :atom,
+    default: :danger,
+    values: [:danger, :primary],
+    doc: ":primary for safe actions"
+
+  attr :confirm_icon, :string, default: "hero-trash"
+  attr :busy_label, :string, default: "Deleting…"
   slot :inner_block, required: true
 
   def confirm_dialog(assigns) do
@@ -40,10 +48,20 @@ defmodule LiveMetricsWeb.Components.ConfirmDialog do
         <div class="flex items-start gap-4">
           <div class={[
             "flex h-10 w-10 shrink-0 items-center justify-center rounded-full",
-            if(@blocked, do: "bg-warning/15 text-warning", else: "bg-error/15 text-error")
+            cond do
+              @blocked -> "bg-warning/15 text-warning"
+              @tone == :primary -> "bg-primary/15 text-primary"
+              true -> "bg-error/15 text-error"
+            end
           ]}>
             <.icon
-              name={if(@blocked, do: "hero-no-symbol", else: "hero-exclamation-triangle")}
+              name={
+                cond do
+                  @blocked -> "hero-no-symbol"
+                  @tone == :primary -> "hero-question-mark-circle"
+                  true -> "hero-exclamation-triangle"
+                end
+              }
               class="w-5 h-5"
             />
           </div>
@@ -66,11 +84,11 @@ defmodule LiveMetricsWeb.Components.ConfirmDialog do
             :if={!@blocked}
             id={"#{@id}-confirm"}
             type="button"
-            class="btn btn-error"
+            class={["btn", if(@tone == :primary, do: "btn-primary", else: "btn-error")]}
             phx-click={@on_confirm}
-            phx-disable-with="Deleting…"
+            phx-disable-with={@busy_label}
           >
-            <.icon name="hero-trash" class="w-4 h-4" /> {@confirm_label}
+            <.icon name={@confirm_icon} class="w-4 h-4" /> {@confirm_label}
           </.button>
         </div>
       </div>
