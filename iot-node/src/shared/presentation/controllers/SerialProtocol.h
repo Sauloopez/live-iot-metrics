@@ -21,6 +21,12 @@
 //   wifi get        ss  SSID
 //   coap get        h   host      pt  port
 //   time get        t   Unix time (s)           v   clock valid (bool)
+//   rtc             pb  DS3231 found at boot    ld  boot time loaded from it
+//   (isolated)      r   answers now             sr  status register read
+//                   osf oscillator-stop flag    tr  time registers read
+//                   rt  DS3231 Unix time        t   system Unix time
+//   i2c             bus addresses that answer (decimal)
+//   (isolated)      sda, scl  idle level of the I2C lines (1 = pulled up)
 //   status          c   clock    {t: Unix time, v: valid}
 //   (isolated)      b   battery  {mv: millivolts, p: percent}
 //                   st  storage  {n: next seq, a: acked seq, pd: pending, f: free bytes,

@@ -1,6 +1,6 @@
 defmodule LiveMetrics.Models.BatchSensor do
   use LiveMetrics.BaseSchema
-  alias LiveMetrics.Models.{RecipeBatch, Sensor}
+  alias LiveMetrics.Models.{RecipeBatch, Sensor, SensorReading}
   alias LiveMetrics.Repo
 
   import Ecto.Changeset
@@ -43,6 +43,41 @@ defmodule LiveMetrics.Models.BatchSensor do
         end
       end)
     end)
+  end
+
+  @doc """
+  Readings of each sensor taken after its last tracking window ended (or ever, if it was never
+  tracked): they belong to no batch yet. Typical of an isolated node, whose data is imported
+  after it was measured. Sensors tracked by an active batch have none.
+
+  Returns `%{sensor_id => %{count: n, first_at: first reading time}}`, only for sensors with
+  readings.
+  """
+  def unassigned_readings([]), do: %{}
+
+  def unassigned_readings(sensor_ids) do
+    windows =
+      from(bs in __MODULE__,
+        where: bs.sensor_id in ^sensor_ids,
+        group_by: bs.sensor_id,
+        select: %{
+          sensor_id: bs.sensor_id,
+          last_ended_at: max(bs.ended_at),
+          active: fragment("bool_or(? IS NULL)", bs.ended_at)
+        }
+      )
+
+    from(r in SensorReading,
+      left_join: w in subquery(windows),
+      on: w.sensor_id == r.sensor_id,
+      where: r.sensor_id in ^sensor_ids,
+      where: is_nil(w.active) or not w.active,
+      where: is_nil(w.last_ended_at) or r.reading_time > w.last_ended_at,
+      group_by: r.sensor_id,
+      select: {r.sensor_id, %{count: count(), first_at: min(r.reading_time)}}
+    )
+    |> Repo.all()
+    |> Map.new()
   end
 
   def end_tracking_for_node(recipe_batch_id, node_id) do

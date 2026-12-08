@@ -33,6 +33,8 @@ Al arrancar, el nodo imprime `{"s":"ok","m":"Serial controller ready"}`; no resp
 | `time`   |  ✅¹   |     ✅     |
 | `status` |  ✅¹   |     ✅     |
 | `sync`   |  ✅¹   |     ✅     |
+| `rtc`    |   —    |     ✅     |
+| `i2c`    |   —    |     ✅     |
 
 ¹ Solo con la partición `data` (`partitions/tundra.csv`): el nodo guarda las mediciones y se pueden extraer por USB además de enviarlas por CoAP. La web lo detecta por la respuesta a `status`.
 
@@ -115,6 +117,56 @@ Respuesta de `list`, cada elemento de `d`:
 ```
 
 `t`: hora Unix en segundos (UTC) · `v`: si la hora es confiable (falso si el reloj nunca se ajustó o el DS3231 perdió la alimentación). `set` rechaza horas anteriores a 2024.
+
+El navegador envía `set` con su hora **al conectar** (después de `info`) y otra vez al terminar una extracción, así un nodo nuevo no mide sin hora. Un nodo sin reloj responde `Unknown command` y el navegador lo ignora.
+
+Con un DS3231 montado:
+
+- `set` ajusta el reloj interno y el DS3231. Responde `"Failed to set time"` si el DS3231 está en el bus pero no aceptó la escritura.
+- `v` solo es verdadero cuando el reloj interno ya tomó la hora del DS3231 y este no tiene la marca OSF (oscilador detenido).
+- Si el DS3231 no respondió al arrancar, el firmware lo vuelve a buscar (como máximo una vez por segundo) antes de leer o ajustar la hora, y carga su hora en cuanto responde.
+
+## `rtc` (solo `isolated`)
+
+Diagnóstico del DS3231 leído directamente del chip, no del reloj interno. Sirve para distinguir un mal contacto de una pila agotada.
+
+```json
+→ {"command":"rtc"}
+← {"s":"ok","pb":true,"ld":true,"r":true,"sr":true,"osf":false,"tr":true,"rt":1762164450,"t":1762164450}
+```
+
+| Clave | Significado                                                              |
+| ----- | ------------------------------------------------------------------------ |
+| `pb`  | Detectado al arrancar (tras 3 intentos)                                  |
+| `ld`  | El reloj interno tomó la hora del DS3231                                 |
+| `r`   | Responde ahora en el bus (se vuelve a sondear)                           |
+| `sr`  | Se pudo leer su registro de estado                                       |
+| `osf` | Marca OSF activa: el oscilador se detuvo y su hora no es confiable       |
+| `tr`  | Se pudieron leer sus registros de hora                                   |
+| `rt`  | Hora Unix guardada en el DS3231 (0 si no se pudo leer)                   |
+| `t`   | Hora Unix del reloj interno, la que se usa para las mediciones           |
+
+Cómo leerlo:
+
+| Síntoma                                  | Causa probable                                                    |
+| ---------------------------------------- | ----------------------------------------------------------------- |
+| `r` falso                                | Sin VCC en el módulo, SDA/SCL mal conectados o chip ausente       |
+| `pb` falso y `r` verdadero               | Responde tarde: VCC flojo o mal conectado (ver `i2c`)             |
+| `osf` verdadero tras un `set` correcto   | Perdió toda la alimentación: revisar la pila CR2032               |
+| `rt` cerca del año 2000                  | Nunca recibió la hora                                             |
+
+## `i2c` (solo `isolated`)
+
+Escanea el bus I2C (GPIO21 SDA, GPIO22 SCL) y lee el nivel de las líneas.
+
+```json
+→ {"command":"i2c"}
+← {"s":"ok","bus":[87,104],"sda":1,"scl":1}
+```
+
+`bus`: direcciones que respondieron, en decimal. Un módulo ZS-042 muestra `87` (0x57, EEPROM AT24C32) y `104` (0x68, DS3231) · `sda` / `scl`: nivel de cada línea en reposo; debe ser `1`.
+
+Una lista vacía o líneas en `0` indican que el módulo no tiene alimentación o que una línea está en corto. Con el bus trabado, cada dirección espera su tiempo de espera y el escaneo puede tardar cerca de un minuto. Un módulo sin VCC puede empezar a responder tras ese tiempo, alimentado débilmente a través de las resistencias de pull-up: si `rtc` da `pb` falso y `i2c` encuentra el `104`, revisar el VCC del módulo.
 
 ## `status` (solo `isolated`)
 

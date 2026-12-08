@@ -8,6 +8,7 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
      socket
      |> assign(assigns)
      |> assign_new(:selected_node, fn -> nil end)
+     |> assign_new(:unassigned, fn -> nil end)
      |> assign_new(:error, fn -> nil end)}
   end
 
@@ -53,6 +54,29 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
 
           <%= if @selected_node do %>
             <form id="attach-node-form" phx-submit="attach" phx-target={@myself}>
+              <div :if={@unassigned} id="unassigned-readings" class="alert alert-warning mb-4">
+                <.icon name="hero-inbox-arrow-down" class="w-6 h-6 shrink-0" />
+                <div class="space-y-2">
+                  <p>
+                    This node has <strong>{@unassigned.count}</strong>
+                    measurements that belong to no reading, taken since
+                    <span class="font-mono">
+                      {Calendar.strftime(@unassigned.first_at, "%Y-%m-%d %H:%M")}
+                    </span>
+                    UTC. They were probably imported after the node measured them.
+                  </p>
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <input
+                      id="include-unassigned"
+                      type="checkbox"
+                      name="include_unassigned"
+                      value="true"
+                      class="checkbox checkbox-sm"
+                    />
+                    <span>Add them to this reading</span>
+                  </label>
+                </div>
+              </div>
               <%= if Enum.empty?(@selected_node.sensors) do %>
                 <p class="text-center text-base-content/60 py-4">This node has no sensors.</p>
               <% else %>
@@ -108,11 +132,17 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
 
   @impl true
   def handle_event("select_node", %{"node_id" => ""}, socket) do
-    {:noreply, assign(socket, :selected_node, nil)}
+    {:noreply, assign(socket, selected_node: nil, unassigned: nil)}
   end
 
   def handle_event("select_node", %{"node_id" => node_id}, socket) do
-    {:noreply, assign(socket, :selected_node, Nodes.find_with_sensors(node_id))}
+    node = Nodes.find_with_sensors(node_id)
+
+    {:noreply,
+     assign(socket,
+       selected_node: node,
+       unassigned: node && unassigned_summary(node, socket.assigns.property_ranges)
+     )}
   end
 
   @impl true
@@ -120,6 +150,13 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
     sensor_ids = Map.get(params, "sensor_ids", [])
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     sensors_by_id = Map.new(socket.assigns.selected_node.sensors, &{&1.id, &1})
+
+    # Tracking starts at the first unassigned reading, so the batch takes the measurements the
+    # node made before it was attached; otherwise it starts now
+    unassigned =
+      if params["include_unassigned"] == "true",
+        do: BatchSensor.unassigned_readings(sensor_ids),
+        else: %{}
 
     entries =
       sensor_ids
@@ -133,7 +170,7 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
           recipe_batch_id: socket.assigns.recipe_batch_id,
           min_value: range.min_value,
           max_value: range.max_value,
-          started_at: now
+          started_at: tracking_start(unassigned[sensor.id], now)
         }
       end)
 
@@ -152,6 +189,26 @@ defmodule LiveMetricsWeb.Components.AttachNodeModal do
             {:noreply,
              assign(socket, :error, "Could not attach node: #{changeset_errors(changeset)}")}
         end
+    end
+  end
+
+  defp tracking_start(nil, now), do: now
+  defp tracking_start(%{first_at: first_at}, _now), do: DateTime.truncate(first_at, :second)
+
+  # Unassigned readings of the sensors that can be tracked (those with a recipe range)
+  defp unassigned_summary(node, ranges) do
+    trackable_ids =
+      for sensor <- node.sensors, matching_range(ranges, sensor.sensor_type), do: sensor.id
+
+    case Map.values(BatchSensor.unassigned_readings(trackable_ids)) do
+      [] ->
+        nil
+
+      summaries ->
+        %{
+          count: Enum.sum_by(summaries, & &1.count),
+          first_at: summaries |> Enum.map(& &1.first_at) |> Enum.min(DateTime)
+        }
     end
   end
 

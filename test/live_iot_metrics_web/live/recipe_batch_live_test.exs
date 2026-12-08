@@ -56,6 +56,75 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
     assert sensor_id == light.id
   end
 
+  describe "attaching a node with readings that belong to no batch" do
+    setup %{light: light} do
+      first_at = DateTime.utc_now() |> DateTime.add(-3600, :second) |> DateTime.truncate(:second)
+
+      reading_time = %{first_at | microsecond: {0, 6}}
+
+      LiveMetrics.Repo.insert_all(LiveMetrics.Models.SensorReading, [
+        %{sensor_id: light.id, value: 40.0, reading_time: reading_time},
+        %{sensor_id: light.id, value: 45.0, reading_time: DateTime.add(reading_time, 60, :second)}
+      ])
+
+      %{first_at: first_at}
+    end
+
+    defp open_attach_modal(conn, batch, node) do
+      {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+      view |> element("#btn-attach-node") |> render_click()
+      view |> form("#select-node-form", %{node_id: node.id}) |> render_change()
+      view
+    end
+
+    test "offers them and, when accepted, tracking starts at the first one", %{
+      conn: conn,
+      batch: batch,
+      node: node,
+      light: light,
+      first_at: first_at
+    } do
+      view = open_attach_modal(conn, batch, node)
+
+      assert has_element?(view, "#unassigned-readings", "2")
+      refute has_element?(view, "#include-unassigned[checked]")
+
+      view
+      |> form("#attach-node-form", %{sensor_ids: [light.id], include_unassigned: "true"})
+      |> render_submit()
+
+      assert [%{started_at: started_at}] = LiveMetrics.Repo.all(BatchSensor)
+      assert DateTime.compare(started_at, first_at) == :eq
+    end
+
+    test "when not accepted, tracking starts now", %{
+      conn: conn,
+      batch: batch,
+      node: node,
+      light: light,
+      first_at: first_at
+    } do
+      view = open_attach_modal(conn, batch, node)
+      view |> form("#attach-node-form", %{sensor_ids: [light.id]}) |> render_submit()
+
+      assert [%{started_at: started_at}] = LiveMetrics.Repo.all(BatchSensor)
+      assert DateTime.diff(started_at, first_at) >= 3600
+    end
+  end
+
+  test "a node without unassigned readings shows no notice", %{
+    conn: conn,
+    batch: batch,
+    node: node
+  } do
+    {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
+    view |> element("#btn-attach-node") |> render_click()
+    view |> form("#select-node-form", %{node_id: node.id}) |> render_change()
+
+    assert has_element?(view, "#attach-node-form")
+    refute has_element?(view, "#unassigned-readings")
+  end
+
   describe "with a tracked sensor" do
     setup %{batch: batch, light: light} do
       readings_fixture(light, [40.0, 50.0, 60.0])

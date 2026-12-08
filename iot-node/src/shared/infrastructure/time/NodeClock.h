@@ -16,24 +16,38 @@ public:
     explicit NodeClock(Ds3231Clock& rtc) : rtc(rtc) {}
 
     void begin() {
-        if (rtc.begin() && rtc.isValid()) {
-            uint32_t t = rtc.now();
-            if (t != 0) setSystemTime(t);
-        }
+        rtc.begin();
+        loadFromRtc();
     }
 
     bool hasExternalRtc() const { return rtc.isPresent(); }
 
+    // True once the system clock holds the DS3231 time (copied from it or set on both)
+    bool timeLoadedFromRtc() const { return loadedFromRtc; }
+
+    Ds3231Clock::Diagnostics rtcDiagnostics() { return rtc.diagnose(); }
+
+    // With a DS3231 the time is only valid once the system clock was loaded from it: a clock
+    // that answers after boot must not make the unset system time look valid
     bool isValid() override {
-        if (rtc.isPresent()) return rtc.isValid();
+        if (rtc.refreshPresence()) {
+            if (!loadedFromRtc) loadFromRtc();
+            return loadedFromRtc && rtc.isValid();
+        }
         return systemNow() >= MIN_VALID_TIME;
     }
 
-    uint32_t now() override { return systemNow(); }
+    uint32_t now() override {
+        if (!loadedFromRtc && rtc.refreshPresence()) loadFromRtc();
+        return systemNow();
+    }
 
     bool set(uint32_t unixTime) override {
         setSystemTime(unixTime);
-        return rtc.isPresent() ? rtc.set(unixTime) : true;
+        if (!rtc.refreshPresence()) return true;
+        bool stored = rtc.set(unixTime);
+        if (stored) loadedFromRtc = true;
+        return stored;
     }
 
 private:
@@ -41,6 +55,15 @@ private:
     static const uint32_t MIN_VALID_TIME = 1704067200;
 
     Ds3231Clock& rtc;
+    bool loadedFromRtc = false;
+
+    void loadFromRtc() {
+        if (!rtc.isPresent() || !rtc.isValid()) return;
+        uint32_t t = rtc.now();
+        if (t == 0) return;
+        setSystemTime(t);
+        loadedFromRtc = true;
+    }
 
     static uint32_t systemNow() {
         time_t t = time(nullptr);

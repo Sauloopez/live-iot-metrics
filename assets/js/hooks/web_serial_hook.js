@@ -139,10 +139,26 @@ export const WebSerialHook = {
       const info = await this.enqueue({ command: "info" });
       if (!info.mc) throw new Error("the node did not report its MAC; update the firmware");
       this.pushEvent("node_identified", { mac: info.mc, variant: info.v });
+      await this.setClock();
       await this.refreshSensors();
     } catch (e) {
       this.log("Could not identify the node: " + e.message);
       this.pushEvent("node_error", { message: e.message });
+    }
+  },
+
+  // Nodes that stamp their own measurements get the browser time on every connection, so a
+  // new node does not measure with an unset clock until its first extraction. Firmware
+  // without a clock answers "Unknown command", which is expected.
+  async setClock() {
+    const ts = Math.floor(Date.now() / 1000);
+    try {
+      const response = await this.enqueue({ command: "time", data: { action: "set", ts } });
+      if (response.s !== "ok" && response.m !== "Unknown command") {
+        this.log("Could not set the node clock: " + response.m);
+      }
+    } catch (e) {
+      this.log("Could not set the node clock: " + e.message);
     }
   },
 

@@ -97,6 +97,7 @@ static void measureOnce(const std::vector<SensorConfig>& sensors) {
 static void startServiceMode() {
     serialController = new SerialController(&sensorUseCases, deviceMac(), "isolated");
     ClockCommands::registerOn(*serialController, &nodeClock);
+    ClockCommands::registerRtcDiagnostics(*serialController, &nodeClock);
     StatusCommands::registerOn(*serialController, {&nodeClock, &dataFiles, &storageTask, &battery, &power});
     syncCommands.registerOn(*serialController);
     serialController->begin();
