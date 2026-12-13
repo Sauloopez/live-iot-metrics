@@ -40,6 +40,15 @@ void test_a_slot_too_close_is_skipped(void) {
     TEST_ASSERT_EQUAL_UINT32(901, WakeCycle::secondsUntilNextWake(slot - 1, true, 900));
 }
 
+void test_an_early_wake_up_counts_as_its_slot(void) {
+    // The sleep timer drifted: woke at 10:14:55 instead of 10:15:00. Measure now and sleep
+    // until 10:30:00, instead of sleeping 5 s and measuring twice
+    uint32_t slot = 1762164900;  // 10:15:00
+    TEST_ASSERT_EQUAL_UINT32(905, WakeCycle::secondsUntilNextWake(slot - 5, true, 900));
+    // Short intervals keep the 2 s minimum
+    TEST_ASSERT_EQUAL_UINT32(3, WakeCycle::secondsUntilNextWake(slot - 3, true, 10));
+}
+
 void test_without_clock_the_plain_interval_is_used(void) {
     TEST_ASSERT_EQUAL_UINT32(900, WakeCycle::secondsUntilNextWake(12345, false, 900));
 }
@@ -150,6 +159,7 @@ int main(int, char**) {
     RUN_TEST(test_operator_wakes_enter_service_mode);
     RUN_TEST(test_without_sensors_the_node_stays_reachable);
     RUN_TEST(test_wakes_are_aligned_to_the_interval_grid);
+    RUN_TEST(test_an_early_wake_up_counts_as_its_slot);
     RUN_TEST(test_a_slot_too_close_is_skipped);
     RUN_TEST(test_without_clock_the_plain_interval_is_used);
     RUN_TEST(test_service_mode_expires_after_idle_time_even_across_millis_overflow);

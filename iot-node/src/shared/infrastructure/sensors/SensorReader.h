@@ -12,6 +12,8 @@
 // shared per pin, so a DHT22 can expose temperature and humidity as two sensors.
 class SensorReader {
 private:
+    static constexpr float DS18B20_POWER_ON_C = 85.0f;
+
     std::map<int, DHTesp*> dhtByPin;
     std::map<int, OneWire*> oneWireByPin;
     std::map<int, DallasTemperature*> dallasByPin;
@@ -51,15 +53,28 @@ private:
 
     bool readDht(int pin, bool humidity, float& out) {
         // DHTesp returns the cached values when called before the 2s minimum sampling period
-        TempAndHumidity data = dht(pin)->getTempAndHumidity();
+        DHTesp* sensor = dht(pin);
+        TempAndHumidity data = sensor->getTempAndHumidity();
         out = humidity ? data.humidity : data.temperature;
-        return !isnan(out);
+        if (isnan(out)) {
+            // TIMEOUT: no answer (wiring, pull-up, power). CHECKSUM: noisy answer (long cable)
+            Serial.printf("DHT22 on pin %d: %s\n", pin, sensor->getStatusString());
+            return false;
+        }
+        return true;
     }
 
     bool readDs18b20(int pin, float& out) {
         DallasTemperature* sensor = dallas(pin);
         sensor->requestTemperatures();
         out = sensor->getTempCByIndex(0);
+        // 85 °C is the power-on value of the scratchpad: the sensor was read before its first
+        // conversion finished (right after boot or a power glitch). Convert again; a real 85 °C
+        // repeats and is kept.
+        if (out == DS18B20_POWER_ON_C) {
+            sensor->requestTemperatures();
+            out = sensor->getTempCByIndex(0);
+        }
         return out != DEVICE_DISCONNECTED_C;
     }
 

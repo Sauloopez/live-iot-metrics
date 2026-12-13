@@ -19,6 +19,8 @@ defmodule LiveMetrics.Models.Nodes do
     node
     |> cast(attrs, [:name, :description, :mac])
     |> validate_required([:name, :mac])
+    |> validate_length(:name, max: 255)
+    |> validate_length(:description, max: 5000)
     |> validate_format(:mac, ~r/^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/)
   end
 

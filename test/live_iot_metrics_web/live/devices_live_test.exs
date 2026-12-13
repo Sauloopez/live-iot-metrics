@@ -48,6 +48,34 @@ defmodule LiveMetricsWeb.DevicesLiveTest do
       assert LiveMetrics.Repo.reload!(light).active
     end
 
+    test "deletes a sensor with its readings", %{conn: conn, node: node, light: light} do
+      readings_fixture(light, [1.0, 2.0])
+      {:ok, view, _html} = live(conn, ~p"/devices")
+      view |> element("#manage-node-#{node.id}") |> render_click()
+
+      assert view |> element("#delete-sensor-#{light.id}") |> render() =~ "2 reading(s)"
+
+      view |> element("#delete-sensor-#{light.id}") |> render_click()
+      refute has_element?(view, "#delete-sensor-#{light.id}")
+      refute LiveMetrics.Repo.get(LiveMetrics.Models.Sensor, light.id)
+      assert LiveMetrics.Models.Sensor.reading_counts([light.id]) == %{}
+    end
+
+    test "a sensor tracked by an active reading can not be deleted", %{
+      conn: conn,
+      node: node,
+      light: light
+    } do
+      batch = batch_fixture(area_fixture(), recipe_fixture())
+      batch_sensor_fixture(batch, light)
+      {:ok, view, _html} = live(conn, ~p"/devices")
+      view |> element("#manage-node-#{node.id}") |> render_click()
+
+      assert has_element?(view, "#delete-sensor-#{light.id} button[disabled]")
+      assert {:error, :tracked} = LiveMetrics.Models.Sensor.delete(light)
+      assert LiveMetrics.Repo.get(LiveMetrics.Models.Sensor, light.id)
+    end
+
     test "deactivating the node ignores the data of every sensor", %{
       conn: conn,
       node: node,

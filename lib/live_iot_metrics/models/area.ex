@@ -20,6 +20,8 @@ defmodule LiveMetrics.Models.Area do
     area
     |> cast(attrs, [:name, :description])
     |> validate_required([:name, :description])
+    |> validate_length(:name, max: 255)
+    |> validate_length(:description, max: 5000)
   end
 
   def create_area(attrs) do

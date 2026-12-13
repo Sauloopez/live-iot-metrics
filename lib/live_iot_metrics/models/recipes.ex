@@ -22,6 +22,8 @@ defmodule LiveMetrics.Models.Recipes do
     recipe
     |> cast(attrs, [:name, :description, :quality_enabled])
     |> validate_required([:name])
+    |> validate_length(:name, max: 255)
+    |> validate_length(:description, max: 5000)
     |> cast_property_ranges()
   end
 

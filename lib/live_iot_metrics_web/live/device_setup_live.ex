@@ -9,6 +9,7 @@ defmodule LiveMetricsWeb.DeviceSetupLive do
   use LiveMetricsWeb, :live_view
 
   alias LiveMetrics.Models.NodeSensorConfig
+  alias LiveMetrics.SensorsBuffer
 
   # Reference wiring for the recommended sensors. Analog sensors must use ADC1 pins
   # (WiFi disables ADC2). value = raw * precision + offset, where raw is the driver
@@ -151,6 +152,7 @@ defmodule LiveMetricsWeb.DeviceSetupLive do
 
   def handle_event("node_sensors", %{"sensors" => sensors}, socket) do
     node_sensors = Map.new(sensors, &{&1["id"], &1})
+    register_sensors(socket.assigns.mac, sensors)
 
     {:noreply,
      socket
@@ -324,6 +326,17 @@ defmodule LiveMetricsWeb.DeviceSetupLive do
     |> assign(:configs_count, length(configs))
     |> assign(:orphans, orphans)
     |> stream(:configs, rows, reset: true)
+  end
+
+  # The sensors on the node are registered right away, as a networked node does with
+  # `POST /sensors`: they can be attached to a reading before their first measurement arrives
+  defp register_sensors(nil, _sensors), do: :ok
+
+  defp register_sensors(mac, sensors) do
+    SensorsBuffer.push(
+      mac,
+      Enum.map(sensors, &%{"i" => &1["id"], "t" => &1["type"], "pr" => &1["precision"]})
+    )
   end
 
   defp sync_status(%{assigns: %{node_sensors: nil}}, _config), do: :unknown

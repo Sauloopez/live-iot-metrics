@@ -19,6 +19,8 @@ defmodule LiveMetricsWeb.DeviceSetupLiveTest do
     render_hook(view, "serial_connected", %{})
     render_hook(view, "node_identified", %{"mac" => String.downcase(@mac)})
     render_hook(view, "node_sensors", %{"sensors" => node_sensors})
+    # The list is registered in the background: finish it inside the test's transaction
+    LiveMetrics.SensorsBuffer.drain()
   end
 
   defp node_entry(config) do
@@ -31,6 +33,24 @@ defmodule LiveMetricsWeb.DeviceSetupLiveTest do
       "offset" => config.offset,
       "interval" => config.interval_ms
     }
+  end
+
+  test "the sensors on the node are registered so they can be attached before measuring", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/devices/setup")
+
+    connect_node(view, [
+      %{"id" => 29, "pin" => 32, "type" => "Humedad", "driver" => "analog", "precision" => 0.5}
+    ])
+
+    node = LiveMetrics.Repo.get_by!(LiveMetrics.Models.Nodes, mac: @mac)
+
+    assert %{sensor_type: "humedad", precision: 0.5} =
+             LiveMetrics.Repo.get_by!(LiveMetrics.Models.Sensor,
+               node_id: node.id,
+               node_sensor_id: 29
+             )
   end
 
   test "sensors are locked until a node is connected", %{conn: conn} do
@@ -68,6 +88,7 @@ defmodule LiveMetricsWeb.DeviceSetupLiveTest do
     # The node reports the new sensor back
     render_hook(view, "serial_commands_done", %{"results" => [%{"ok" => true}]})
     render_hook(view, "node_sensors", %{"sensors" => [node_entry(config)]})
+    LiveMetrics.SensorsBuffer.drain()
     assert has_element?(view, "#sync-status-#{id}", "Synced")
   end
 

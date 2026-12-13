@@ -10,8 +10,23 @@ defmodule LiveMetricsWeb.Components.NodeModal do
     {:ok,
      socket
      |> assign(assigns)
-     |> assign(:node, node)
+     |> assign_node(node)
      |> assign(:reports, NodeStatusReport.recent(node.mac, 10))}
+  end
+
+  defp assign_node(socket, node) do
+    sensor_ids = Enum.map(node.sensors, & &1.id)
+
+    socket
+    |> assign(:node, node)
+    |> assign(:reading_counts, Sensor.reading_counts(sensor_ids))
+    |> assign(:tracked_ids, Sensor.tracked_ids(sensor_ids))
+  end
+
+  defp delete_confirmation(count) do
+    "Delete this sensor and its #{count} reading(s)? It also leaves the finished readings " <>
+      "that tracked it. This can not be undone. If the node still has it configured, it " <>
+      "comes back with its next measurement."
   end
 
   attr :node_id, :any, required: true
@@ -160,6 +175,32 @@ defmodule LiveMetricsWeb.Components.NodeModal do
                 </button>
               <% end %>
             </:action>
+            <:action :let={sensor}>
+              <%= if MapSet.member?(@tracked_ids, sensor.id) do %>
+                <span
+                  id={"delete-sensor-#{sensor.id}"}
+                  class="tooltip tooltip-left"
+                  data-tip="Tracked by an active reading: detach the node first"
+                >
+                  <button type="button" class="btn btn-xs btn-ghost" disabled>
+                    <.icon name="hero-trash" class="w-4 h-4" />
+                  </button>
+                </span>
+              <% else %>
+                <button
+                  id={"delete-sensor-#{sensor.id}"}
+                  type="button"
+                  class="btn btn-xs btn-ghost text-error"
+                  title="Delete sensor"
+                  phx-click="delete_sensor"
+                  phx-value-sensor-id={sensor.id}
+                  phx-target={@myself}
+                  data-confirm={delete_confirmation(Map.get(@reading_counts, sensor.id, 0))}
+                >
+                  <.icon name="hero-trash" class="w-4 h-4" />
+                </button>
+              <% end %>
+            </:action>
           </.table>
         <% end %>
 
@@ -182,6 +223,14 @@ defmodule LiveMetricsWeb.Components.NodeModal do
       {:ok, _node} -> {:noreply, assign(socket, :node, Nodes.find_with_sensors(node.id))}
       {:error, _reason} -> {:noreply, socket}
     end
+  end
+
+  def handle_event("delete_sensor", %{"sensor-id" => sensor_id}, socket) do
+    node = socket.assigns.node
+
+    # A sensor tracked by an active reading is kept; reloading shows the current state either way
+    if sensor = Enum.find(node.sensors, &(&1.id == sensor_id)), do: Sensor.delete(sensor)
+    {:noreply, assign_node(socket, Nodes.find_with_sensors(node.id))}
   end
 
   def handle_event("toggle_sensor", %{"sensor-id" => sensor_id}, socket) do

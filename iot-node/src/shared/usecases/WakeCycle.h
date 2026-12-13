@@ -24,14 +24,20 @@ inline Action decide(WakeReason reason, bool hasSensors) {
 // Seconds to sleep so wake-ups land on a fixed grid (e.g. every 15 min at :00, :15, :30, :45).
 // Aligned measurements of several nodes are easier to compare, and the grid does not drift
 // with the time each cycle spends awake. Without a valid clock, sleep the plain interval.
-// If the next slot is closer than `minSleepSec`, the one after it is used.
+// If the next slot is too close, this wake-up is taken as that slot and the one after it is
+// used. The deep sleep timer runs on an RC oscillator that drifts a few seconds per cycle: a
+// node waking 5 s before 10:15 must not measure, sleep 5 s and measure again. "Too close" is
+// `minSleepSec` or 5 % of the interval, whichever is larger.
 inline uint32_t secondsUntilNextWake(uint32_t nowUnix, bool clockValid, uint32_t intervalSec,
                                      uint32_t minSleepSec = 2) {
     if (intervalSec == 0) intervalSec = 1;
     if (!clockValid) return intervalSec;
 
+    uint32_t tolerance = intervalSec / 20;
+    if (tolerance < minSleepSec) tolerance = minSleepSec;
+
     uint32_t remaining = intervalSec - (nowUnix % intervalSec);
-    if (remaining < minSleepSec) remaining += intervalSec;
+    if (remaining < tolerance) remaining += intervalSec;
     return remaining;
 }
 
