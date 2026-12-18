@@ -53,17 +53,23 @@ defmodule LiveMetrics.Sync.IngestTest do
     assert Ingest.acked_seq(mac) == 3
   end
 
-  test "broadcasts the stored measurements once, and nothing for a resend", %{
+  test "broadcasts recent measurements once, and nothing for a resend or old ones", %{
     mac: mac,
     sensors: sensors
   } do
     Processor.subscribe()
+    now = System.os_time(:second)
+    old = now - 2 * 3600
 
-    {:ok, _} = Ingest.ingest(mac, records(1..3), sensors)
+    recent = record(1, 1, 1.5, now - 60) <> record(2, 1, 3.0, now)
+    {:ok, %{stored: 2}} = Ingest.ingest(mac, recent, sensors)
     assert_receive {:new_readings, readings}
-    assert readings |> Enum.map(& &1.value) |> Enum.sort() == [1.5, 3.0, 4.5]
+    assert readings |> Enum.map(& &1.value) |> Enum.sort() == [1.5, 3.0]
 
-    {:ok, %{stored: 0}} = Ingest.ingest(mac, records(1..3), sensors)
+    {:ok, %{stored: 0}} = Ingest.ingest(mac, recent, sensors)
+    refute_receive {:new_readings, _}
+
+    {:ok, %{stored: 1}} = Ingest.ingest(mac, record(3, 1, 4.5, old), sensors)
     refute_receive {:new_readings, _}
   end
 

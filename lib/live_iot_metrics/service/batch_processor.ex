@@ -4,8 +4,10 @@ defmodule LiveMetrics.Metrics.Processor do
 
   Readings are stored with the `insert_reading_in_batch` database function, which registers
   the node and its sensors when needed, skips inactive sensors and returns the readings it
-  stored. Those are broadcast on the `"sensor_readings"` PubSub topic as one
-  `{:new_readings, [%SensorReading{}]}` message per batch.
+  stored. The recent ones (within `@live_window`, the widest range of a live chart) are
+  broadcast on the `"sensor_readings"` PubSub topic as one `{:new_readings, [%SensorReading{}]}`
+  message per batch. Older readings, such as most of a synchronization of stored
+  measurements, are stored but not broadcast: no live chart would show them.
 
   Each entry is a map with `mac`, `sensor_id` (the sensor number on the node), `sensor_type`,
   `precision`, `value` and `reading_time`.
@@ -16,17 +18,22 @@ defmodule LiveMetrics.Metrics.Processor do
   alias LiveMetrics.Repo
 
   @topic "sensor_readings"
-  @insert_sql "SELECT * FROM insert_reading_in_batch($1)"
+  # Widest range of a live chart (SensorLiveChart, :last_hour)
+  @live_window "1 hour"
+  @insert_sql """
+  SELECT * FROM insert_reading_in_batch($1)
+  WHERE reading_time >= now() - interval '#{@live_window}'
+  """
 
   @doc "Subscribes the caller to `{:new_readings, readings}` messages."
   def subscribe, do: Phoenix.PubSub.subscribe(LiveMetrics.PubSub, @topic)
 
-  @doc "Stores a batch and broadcasts the stored readings (CoAP `/metrics`)."
+  @doc "Stores a batch and broadcasts its recent readings (CoAP `/metrics`)."
   @spec process_batch([map()]) :: {:ok, [%SensorReading{}]} | {:error, term()}
   def process_batch(entries) do
     case insert(entries) do
       {:ok, readings} ->
-        Logger.info("Inserted #{length(readings)} readings into the database")
+        Logger.info("Stored a batch of #{length(entries)} readings")
         broadcast(readings)
         {:ok, readings}
 
@@ -37,7 +44,7 @@ defmodule LiveMetrics.Metrics.Processor do
   end
 
   @doc """
-  Stores a batch without broadcasting it and returns the stored readings. Meant for callers
+  Stores a batch without broadcasting it and returns its recent readings. Meant for callers
   inside a transaction, which broadcast with `broadcast/1` once it commits so no view shows a
   reading that is rolled back.
   """
@@ -53,7 +60,7 @@ defmodule LiveMetrics.Metrics.Processor do
   def insert!([]), do: []
   def insert!(entries), do: @insert_sql |> Repo.query!([entries]) |> load()
 
-  @doc "Announces stored readings to the subscribed views."
+  @doc "Announces readings returned by `insert/1` to the subscribed views."
   @spec broadcast([%SensorReading{}]) :: :ok
   def broadcast([]), do: :ok
 

@@ -119,12 +119,12 @@ defmodule LiveMetrics.Metrics.ProcessorTest do
     assert readings_for(node.mac, 2) == [-210.0]
   end
 
-  describe "stored readings" do
+  describe "recent stored readings" do
     test "are returned and broadcast as one message per batch" do
       Processor.subscribe()
       node = node_fixture()
       sensor_fixture(node, sensor_type: "light")
-      time = ~U[2026-12-01 10:00:00.000000Z]
+      time = DateTime.utc_now()
 
       assert {:ok, [%SensorReading{value: 42.0, reading_time: ^time} = reading]} =
                Processor.process_batch([
@@ -148,6 +148,21 @@ defmodule LiveMetrics.Metrics.ProcessorTest do
                ])
 
       assert_receive {:new_readings, [%SensorReading{value: 5.0}]}
+    end
+
+    test "leave out readings older than the live window, which are still stored" do
+      Processor.subscribe()
+      mac = unique_mac()
+      old = DateTime.add(DateTime.utc_now(), -2, :hour)
+
+      assert {:ok, [%SensorReading{value: 2.0}]} =
+               Processor.process_batch([
+                 metric(mac, 1, "light", 1.0, %{reading_time: old}),
+                 metric(mac, 1, "light", 2.0)
+               ])
+
+      assert readings_for(mac, 1) == [1.0, 2.0]
+      assert_receive {:new_readings, [%SensorReading{value: 2.0}]}
     end
 
     test "an empty batch is not broadcast" do
