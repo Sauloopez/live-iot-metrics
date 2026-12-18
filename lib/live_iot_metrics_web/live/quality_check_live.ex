@@ -10,11 +10,11 @@ defmodule LiveMetricsWeb.QualityCheckLive do
   """
   use LiveMetricsWeb, :live_view
 
+  alias LiveMetrics.Metrics.Processor
   alias LiveMetrics.Models.{Area, Nodes, RecipeBatch, Recipes}
   alias LiveMetrics.QualityCheck
   alias LiveMetrics.Quality.Spot
   alias LiveMetricsWeb.Components.{ConfirmDialog, QualityComponents}
-  alias Phoenix.PubSub
 
   @tick_ms 1000
 
@@ -108,7 +108,7 @@ defmodule LiveMetricsWeb.QualityCheckLive do
 
       true ->
         if connected?(socket) do
-          PubSub.subscribe(LiveMetrics.PubSub, "sensor_readings")
+          Processor.subscribe()
           schedule_tick()
         end
 
@@ -242,12 +242,14 @@ defmodule LiveMetricsWeb.QualityCheckLive do
     {:noreply, assign_measurement(socket)}
   end
 
-  def handle_info({:new_reading, reading}, socket) do
+  def handle_info({:new_readings, readings}, socket) do
+    by_sensor = Enum.group_by(readings, & &1.sensor_id)
+
     for batch_sensor <- tracked(socket.assigns.batch),
-        batch_sensor.sensor_id == reading["sensor_id"] do
+        sensor_readings = Map.get(by_sensor, batch_sensor.sensor_id) do
       send_update(LiveIotMetricsWeb.SensorLiveChart,
         id: chart_id(batch_sensor, socket.assigns.generation),
-        new_reading: reading
+        new_readings: sensor_readings
       )
     end
 

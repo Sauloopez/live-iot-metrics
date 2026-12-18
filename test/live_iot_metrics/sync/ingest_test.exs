@@ -6,6 +6,7 @@ defmodule LiveMetrics.Sync.IngestTest do
   import LiveMetrics.Fixtures
 
   alias LiveMetrics.Models.{NodeSensorConfig, Nodes, Sensor, SensorReading}
+  alias LiveMetrics.Metrics.Processor
   alias LiveMetrics.Sync.Ingest
 
   @t0 1_762_164_450
@@ -50,6 +51,20 @@ defmodule LiveMetrics.Sync.IngestTest do
     assert [{"temperature", 1.5, first_time} | _] = stored_values(mac)
     assert DateTime.to_unix(first_time) == @t0 + 60
     assert Ingest.acked_seq(mac) == 3
+  end
+
+  test "broadcasts the stored measurements once, and nothing for a resend", %{
+    mac: mac,
+    sensors: sensors
+  } do
+    Processor.subscribe()
+
+    {:ok, _} = Ingest.ingest(mac, records(1..3), sensors)
+    assert_receive {:new_readings, readings}
+    assert readings |> Enum.map(& &1.value) |> Enum.sort() == [1.5, 3.0, 4.5]
+
+    {:ok, %{stored: 0}} = Ingest.ingest(mac, records(1..3), sensors)
+    refute_receive {:new_readings, _}
   end
 
   test "resends and a second extraction of the same storage are not duplicated", %{

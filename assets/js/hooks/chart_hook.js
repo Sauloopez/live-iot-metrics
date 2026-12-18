@@ -159,11 +159,14 @@ export const ChartHook = {
       // The same sensor may have several charts on the page; the server targets one
       if (payload.chart_id !== this.chartId) return;
 
-      const point = { x: new Date(payload.time).getTime(), y: payload.value };
-      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+      // One event per stored batch: every new reading of this chart's sensor
+      const points = (payload.points || [])
+        .map((r) => ({ x: new Date(r.time).getTime(), y: r.value }))
+        .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+      if (!points.length) return;
 
-      this.insertPoint(point);
-      if (this.points.length > MAX_POINTS) this.points.shift();
+      points.forEach((point) => this.insertPoint(point));
+      if (this.points.length > MAX_POINTS) this.points.splice(0, this.points.length - MAX_POINTS);
 
       // No animation for live data: shifting the window would make every point tween
       // from its neighbour's old position and the whole line would jump

@@ -1,6 +1,6 @@
 defmodule LiveMetricsWeb.RecipeBatchLive do
-  alias Phoenix.PubSub
   alias LiveMetrics.Models.{RecipeBatch, BatchSensor, Nodes}
+  alias LiveMetrics.Metrics.Processor
   alias LiveMetrics.Quality
   alias LiveMetricsWeb.Components.{AttachNodeModal, ConfirmDialog, NodeModal, QualityComponents}
   alias LiveIotMetricsWeb.SensorHistoryChart
@@ -12,7 +12,7 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
   @impl true
   def mount(%{"id" => id}, _, socket) do
     if connected?(socket) do
-      PubSub.subscribe(LiveMetrics.PubSub, "sensor_readings")
+      Processor.subscribe()
       Process.send_after(self(), :refresh_quality, @quality_refresh_ms)
     end
 
@@ -41,16 +41,16 @@ defmodule LiveMetricsWeb.RecipeBatchLive do
   end
 
   @impl true
-  def handle_info({:new_reading, reading}, socket) do
-    sensor_id = reading["sensor_id"]
+  def handle_info({:new_readings, readings}, socket) do
+    by_sensor = Enum.group_by(readings, & &1.sensor_id)
 
     # A sensor can appear more than once in a batch (detached and attached again),
     # so charts are keyed by batch sensor and only the active ones receive readings
     for batch_sensor <- socket.assigns.active_batch_sensors,
-        batch_sensor.sensor_id == sensor_id do
+        sensor_readings = Map.get(by_sensor, batch_sensor.sensor_id) do
       send_update(LiveIotMetricsWeb.SensorLiveChart,
         id: "sensor-chart-#{batch_sensor.id}",
-        new_reading: reading
+        new_readings: sensor_readings
       )
     end
 

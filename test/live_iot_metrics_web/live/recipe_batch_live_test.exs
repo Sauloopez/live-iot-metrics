@@ -6,7 +6,7 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
   import Phoenix.LiveViewTest
   import LiveMetrics.Fixtures
 
-  alias LiveMetrics.Models.BatchSensor
+  alias LiveMetrics.Models.{BatchSensor, SensorReading}
 
   setup do
     recipe = recipe_fixture(name: "Basil", ranges: [{"light", 30, 90}, {"soil_moisture", 20, 80}])
@@ -16,13 +16,8 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
     %{recipe: recipe, batch: batch, node: node, light: light}
   end
 
-  defp reading(sensor, value) do
-    %{
-      "sensor_id" => sensor.id,
-      "value" => value,
-      "reading_time" => DateTime.utc_now() |> DateTime.to_iso8601()
-    }
-  end
+  defp reading(sensor, value),
+    do: %SensorReading{sensor_id: sensor.id, value: value, reading_time: DateTime.utc_now()}
 
   test "an unknown batch shows not found", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{Ecto.UUID.generate()}")
@@ -153,9 +148,9 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
       {:ok, view, _html} = live(conn, ~p"/recipe-batch/#{batch.id}")
       chart_id = "sensor-chart-#{batch_sensor.id}"
 
-      send(view.pid, {:new_reading, reading(light, 95.5)})
+      send(view.pid, {:new_readings, [reading(light, 95.5)]})
 
-      assert_push_event(view, "new-data", %{chart_id: ^chart_id, value: 95.5})
+      assert_push_event(view, "new-data", %{chart_id: ^chart_id, points: [%{value: 95.5}]})
       assert has_element?(view, "#chart-wrapper-#{chart_id} [id^=chart-status-]", "Out of range")
     end
 
@@ -177,7 +172,7 @@ defmodule LiveMetricsWeb.RecipeBatchLiveTest do
       assert has_element?(view, "#chart-wrapper-sensor-chart-#{old.id}")
       assert has_element?(view, "#chart-wrapper-sensor-chart-#{new.id}")
 
-      send(view.pid, {:new_reading, reading(light, 70.0)})
+      send(view.pid, {:new_readings, [reading(light, 70.0)]})
 
       new_chart = "sensor-chart-#{new.id}"
       assert_push_event(view, "new-data", %{chart_id: ^new_chart})

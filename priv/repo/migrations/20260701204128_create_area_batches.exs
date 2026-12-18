@@ -1,6 +1,7 @@
-defmodule LiveMetrics.Repo.Migrations.RecipesAreas do
+defmodule LiveMetrics.Repo.Migrations.CreateAreaBatches do
   use Ecto.Migration
 
+  # Area where each batch runs
   def change do
     create table("area_batches", primary_key: false) do
       add :id, :binary_id, primary_key: true, autogenerate: true

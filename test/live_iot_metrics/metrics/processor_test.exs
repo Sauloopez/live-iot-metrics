@@ -1,5 +1,5 @@
 defmodule LiveMetrics.Metrics.ProcessorTest do
-  @moduledoc "Covers the insert_reading_in_batch/1 database function used for every CoAP batch."
+  @moduledoc "Covers the insert_reading_in_batch/1 database function and the broadcast of what it stored."
   # Not async: inserting readings creates TimescaleDB chunks inside the sandbox transaction,
   # and concurrent chunk creation deadlocks
   use LiveMetrics.DataCase, async: false
@@ -117,5 +117,43 @@ defmodule LiveMetrics.Metrics.ProcessorTest do
     {:ok, _node} = Nodes.set_active(Repo.get!(Nodes, node.id), true)
     Processor.process_batch([metric(node.mac, 2, "orp", -210)])
     assert readings_for(node.mac, 2) == [-210.0]
+  end
+
+  describe "stored readings" do
+    test "are returned and broadcast as one message per batch" do
+      Processor.subscribe()
+      node = node_fixture()
+      sensor_fixture(node, sensor_type: "light")
+      time = ~U[2026-12-01 10:00:00.000000Z]
+
+      assert {:ok, [%SensorReading{value: 42.0, reading_time: ^time} = reading]} =
+               Processor.process_batch([
+                 metric(node.mac, 1, "light", 42.0, %{reading_time: time})
+               ])
+
+      sensor = Repo.get_by!(Sensor, node_id: node.id, node_sensor_id: 1)
+      assert reading.sensor_id == sensor.id
+      assert_receive {:new_readings, [^reading]}
+    end
+
+    test "leave out the readings of inactive sensors" do
+      Processor.subscribe()
+      node = node_fixture()
+      {:ok, _} = node |> sensor_fixture(sensor_type: "light") |> Sensor.deactivate()
+
+      assert {:ok, [%SensorReading{value: 5.0}]} =
+               Processor.process_batch([
+                 metric(node.mac, 1, "light", 99.0),
+                 metric(node.mac, 2, "ph", 5.0)
+               ])
+
+      assert_receive {:new_readings, [%SensorReading{value: 5.0}]}
+    end
+
+    test "an empty batch is not broadcast" do
+      Processor.subscribe()
+      assert {:ok, []} = Processor.process_batch([])
+      refute_receive {:new_readings, _}
+    end
   end
 end

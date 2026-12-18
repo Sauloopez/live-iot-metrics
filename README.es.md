@@ -13,8 +13,9 @@ flowchart LR
     end
     F -- "CoAP POST /metrics<br/>UDP 5683" --> C[CoapServer]
     subgraph Servidor["Servidor Phoenix (laptop)"]
-        C --> B[MetricsBuffer] --> DB[(TimescaleDB)]
-        DB -- NOTIFY --> L[SensorReadingListener] -- PubSub --> UI[Dashboard LiveView]
+        C --> B[MetricsBuffer] --> P[Metrics.Processor]
+        P -- insert_reading_in_batch --> DB[(TimescaleDB)]
+        P -- PubSub --> UI[Dashboard LiveView]
     end
     UI -. "Web Serial (USB)<br/>configuración" .-> F
 ```

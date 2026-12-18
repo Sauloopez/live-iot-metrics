@@ -14,6 +14,8 @@ defmodule LiveIotMetricsWeb.SensorLiveChart do
   alias LiveMetrics.Repo
   import Ecto.Query
 
+  @max_points 50
+
   @impl true
   def mount(socket) do
     {:ok,
@@ -37,7 +39,7 @@ defmodule LiveIotMetricsWeb.SensorLiveChart do
       |> where([r], r.sensor_id == ^sensor_id)
       |> where([r], r.reading_time >= ^start_time and r.reading_time <= ^now)
       |> order_by(desc: :reading_time)
-      |> limit(50)
+      |> limit(@max_points)
       |> Repo.all()
       |> Enum.map(fn r ->
         %{
@@ -54,25 +56,23 @@ defmodule LiveIotMetricsWeb.SensorLiveChart do
   end
 
   @impl true
-  def update(%{new_reading: reading}, socket) do
-    current_data = socket.assigns.historical_data
-
-    new_point = %{
-      value: reading["value"],
-      time: reading["reading_time"],
-      sensor_id: reading["sensor_id"]
-    }
+  def update(%{new_readings: readings}, socket) do
+    new_points =
+      readings
+      |> Enum.map(&%{value: &1.value, time: DateTime.to_iso8601(&1.reading_time)})
+      |> Enum.sort_by(&reading_time_key/1)
+      |> Enum.take(-@max_points)
 
     # Readings can arrive out of order (batches are inserted concurrently)
     updated_data =
-      (current_data ++ [new_point])
+      (socket.assigns.historical_data ++ new_points)
       |> Enum.sort_by(&reading_time_key/1)
-      |> Enum.take(-50)
+      |> Enum.take(-@max_points)
 
     {:ok,
      socket
      |> assign(:historical_data, updated_data)
-     |> push_event("new-data", Map.put(new_point, :chart_id, socket.assigns.id))}
+     |> push_event("new-data", %{chart_id: socket.assigns.id, points: new_points})}
   end
 
   attr :sensor_id, :integer

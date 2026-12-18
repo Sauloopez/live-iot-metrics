@@ -14,9 +14,13 @@ defmodule LiveMetrics.Sync.Ingest do
       locked, so two extractions of the same node can not interleave.
     * Measurements taken without a valid clock (`ts = 0`) are counted and skipped: their time
       is unknown. They still advance the watermark so the node can release them.
+
+  Readings are stored through `LiveMetrics.Metrics.Processor` and broadcast to the open views
+  once the transaction commits.
   """
   import Ecto.Query
 
+  alias LiveMetrics.Metrics.Processor
   alias LiveMetrics.Models.{NodeSensorConfig, Nodes, Sensor}
   alias LiveMetrics.Repo
   alias LiveMetrics.Sync.{MeasurementCbor, NodeSyncGap, NodeSyncState}
@@ -53,36 +57,41 @@ defmodule LiveMetrics.Sync.Ingest do
   def ingest(mac, records_binary, sensors \\ %{}) do
     mac = normalize_mac(mac)
 
-    with {:ok, measurements} <- MeasurementCbor.decode_all(records_binary) do
-      Repo.transaction(fn ->
-        state = lock_state(mac)
-        {accepted, acked_seq} = take_contiguous(measurements, state.acked_seq)
-        {with_time, without_time} = Enum.split_with(accepted, &(&1.ts > 0))
-
-        types = sensor_types(mac, sensors)
-
-        if with_time != [] do
-          entries = Enum.map(with_time, &to_entry(&1, mac, types))
-          Repo.query!("SELECT insert_reading_in_batch($1)", [entries])
-        end
-
-        state
-        |> Ecto.Changeset.change(
-          acked_seq: acked_seq,
-          received_count: state.received_count + length(with_time),
-          skipped_without_time: state.skipped_without_time + length(without_time),
-          last_sync_at: DateTime.utc_now()
-        )
-        |> Repo.update!()
-
-        %{
-          acked_seq: acked_seq,
-          stored: length(with_time),
-          ignored: length(measurements) - length(accepted),
-          skipped_without_time: length(without_time)
-        }
-      end)
+    with {:ok, measurements} <- MeasurementCbor.decode_all(records_binary),
+         {:ok, {summary, readings}} <- store(mac, measurements, sensors) do
+      Processor.broadcast(readings)
+      {:ok, summary}
     end
+  end
+
+  defp store(mac, measurements, sensors) do
+    Repo.transaction(fn ->
+      state = lock_state(mac)
+      {accepted, acked_seq} = take_contiguous(measurements, state.acked_seq)
+      {with_time, without_time} = Enum.split_with(accepted, &(&1.ts > 0))
+
+      types = sensor_types(mac, sensors)
+
+      readings = with_time |> Enum.map(&to_entry(&1, mac, types)) |> Processor.insert!()
+
+      state
+      |> Ecto.Changeset.change(
+        acked_seq: acked_seq,
+        received_count: state.received_count + length(with_time),
+        skipped_without_time: state.skipped_without_time + length(without_time),
+        last_sync_at: DateTime.utc_now()
+      )
+      |> Repo.update!()
+
+      summary = %{
+        acked_seq: acked_seq,
+        stored: length(with_time),
+        ignored: length(measurements) - length(accepted),
+        skipped_without_time: length(without_time)
+      }
+
+      {summary, readings}
+    end)
   end
 
   @doc """

@@ -19,7 +19,6 @@ defmodule LiveMetrics.Application do
       # Start a worker by calling: LiveMetrics.Worker.start_link(arg)
       # {LiveMetrics.Worker, arg},
       LiveMetrics.CoapServer,
-      LiveMetrics.SensorReadingListener,
       # Start to serve requests, typically the last entry
       LiveMetricsWeb.Endpoint
     ]
